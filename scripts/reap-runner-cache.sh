@@ -741,7 +741,7 @@ census_map() {
         match_install "$root"
         # A plausible command prefix cannot disprove a worker. Require a
         # process observation before treating a grep argument as incidental.
-        if [[ "$match" = "?" && "$root" = *[[:space:]]/* ]]; then
+        if [[ "$match" = "?" && "$root" = *[[:space:]]* ]]; then
             verified_grep "$pid" && continue
         fi
         printf '%s %s\n' "$kind" "$match" || return 1
@@ -1073,11 +1073,30 @@ reap_one() {
 # than an unbounded walk of a tree nobody has measured.
 PRUNE_MAX_DEPTH=8
 
+# Live pruning allows known workers. Refresh after the scan without replacing
+# the pass-start evidence used to classify later installs.
+still_attributed() {
+    local path="$1"
+    local CENSUS_TEXT="$CENSUS_TEXT"
+    if ! census_refresh; then
+        CENSUS="unreadable"
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $path reason=toctou:census-unreadable (could not refresh the process table before live pruning)"
+        return 1
+    fi
+    if proc_has "worker ?" || proc_has "listener ?"; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $path reason=toctou:unattributed-runner-process (a runner process could not be matched to an install)"
+        return 1
+    fi
+    return 0
+}
+
 # prune_walk <dir> <depth> <cache-root> — remove the OLDEST entries under <dir> until the prune has shed what it
 # needs. Globals, because bash 3.2 has no by-reference locals:
 #   PW_NEED_KB    KiB the prune still has to shed   PW_FREED_KB  KiB it has shed
 #   PW_BUDGET_KB  KiB left of the per-pass cap when the prune started
-#   PW_UNITS      units removed   PW_STOP  "" | pass-cap | quarantine-failed | remove-failed-quarantined
+#   PW_UNITS      units removed   PW_STOP  empty while pruning, otherwise the reason the walk stopped
 #   PW_SEQ/PW_TMP the per-directory listings (one bounded file per visited directory, cleaned up)
 prune_walk() {
     local dir="$1" depth="$2" cache_root="$3" listing e m esize _arc
@@ -1121,6 +1140,7 @@ prune_walk() {
         fi
         if [ "$esize" -le "$PW_NEED_KB" ] || [ "$depth" -ge "$PRUNE_MAX_DEPTH" ] || [ ! -d "$e" ]; then
             if defer_removal "$e" "$cache_root"; then PW_STOP="cache-deferred"; break; fi
+            if ! still_attributed "$e"; then PW_STOP="census-unknown"; break; fi
             if defer_removal "$e" "$cache_root" direct; then PW_STOP="cache-deferred"; break; fi
             CANDIDATES=$((CANDIDATES + 1))
             atomic_free "$e"
@@ -1143,6 +1163,7 @@ prune_walk() {
         # ...and take the husk when the descent emptied it, so its own blocks are credited too.
         [ -z "$PW_STOP" ] || break
         if defer_removal "$e" "$cache_root"; then PW_STOP="cache-deferred"; break; fi
+        if ! still_attributed "$e"; then PW_STOP="census-unknown"; break; fi
         rmdir -- "$e" 2>/dev/null || true
     done < <(sort -n -k1,1 "$listing" 2>/dev/null)
     rm -f -- "$listing" 2>/dev/null

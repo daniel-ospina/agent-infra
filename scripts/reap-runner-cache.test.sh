@@ -2643,7 +2643,9 @@ case_grep_rows() {
     a="$base/gh-runner-a"; b="$base/gh-runner-b"
     mk_install "$a"; mk_install "$b"
     for cmd in "grep $a/bin/Runner.Worker $b/bin/Runner.Listener" \
-        "grep bin/Runner.Worker file" "grep -F [Runner.Worker]"; do
+        "grep bin/Runner.Worker file" "grep -F [Runner.Worker]" \
+        "grep ./bin/Runner.Worker file" "grep tools/bin/Runner.Worker file" \
+        "grep -F ../bin/Runner.Listener"; do
         # The PID selects plain, padded or absolute grep, a worker, then a failed lookup.
         for pid in 97 93 94 91 95; do
             mk_cache "$a" 2 || return 1
@@ -2803,24 +2805,47 @@ STUB
     return $((CASE_FAIL > 0))
 }
 
-case_live_scan_tag() {
-    local owner="$1" base inst oldest out rc
-    base="$(mktemp -d "$T/live-scan.XXXXXX")"
+case_live_scan() {
+    local owner="$1" mode="$2" base inst oldest out rc reason
+    base="$(mktemp -d "$T/live-scan.XXXXXX")" || return 1
     inst="$base/gh-runner-a"; mk_install "$inst"; mk_ps "$base/ps" "$inst" live
     mk_cache_entries "$inst" 5 1
     oldest="$inst/.cache/ent5"
-    # Publish the tag after find has visited the candidate but before it returns.
+    # Change the evidence after find visits the oldest candidate but before it returns.
     cat >"$base/find" <<'STUB'
 #!/bin/sh
 "$REAL_FIND" "$@" || exit 1
-if [ "$1" = "$OLDEST" ]; then : >"$OLDEST/CACHEDIR.TAG"; fi
+[ "$1" = "$OLDEST" ] || exit 0
+case "$MODE" in
+    tag) : >"$OLDEST/CACHEDIR.TAG" ;;
+    listener) echo '92 dotnet --roll-forward Major Runner.Listener.dll' >>"$RC_TEST_PS_TABLE" ;;
+    malformed) echo 'invalid census' >"$RC_TEST_PS_TABLE" ;;
+esac
 STUB
     chmod +x "$base/find"
-    out="$(REAL_FIND="$(command -v find)" PATH="$base:$PATH" OLDEST="$oldest" REAP_RC_LIVE_CACHE_CAP_MB=2 \
+    out="$(REAL_FIND="$(command -v find)" PATH="$base:$PATH" MODE="$mode" OLDEST="$oldest" REAP_RC_LIVE_CACHE_CAP_MB=2 \
         run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
-    case_check "$([ "$rc" = 0 ] && [ -f "$oldest/CACHEDIR.TAG" ] && [ -f "$oldest/blob" ] &&
-        grep -Fq 'reason=uv-managed' <<<"$out" && grep -Fq 'reaped=0' <<<"$out" && echo 0 || echo 1)" \
-        "live prune keeps the oldest candidate tagged during its scan"
+    case "$mode" in
+        tag)
+            case_check "$([ "$rc" = 0 ] && [ -f "$oldest/CACHEDIR.TAG" ] && [ -f "$oldest/blob" ] &&
+                grep -Fq 'reason=uv-managed' <<<"$out" && grep -Fq 'reaped=0' <<<"$out" && echo 0 || echo 1)" \
+                "live prune keeps the oldest candidate tagged during its scan" ;;
+        clean)
+            case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/ent1/blob" ] && [ -f "$inst/.cache/ent2/blob" ] &&
+                [ ! -e "$inst/.cache/ent3" ] && [ ! -e "$inst/.cache/ent4" ] && [ ! -e "$oldest" ] &&
+                grep -Fq 'cache_mb_after=2 ' <<<"$out" && echo 0 || echo 1)" \
+                "a valid census permits pruning to the live cap (rc=$rc)" ;;
+        listener|malformed)
+            reason=unattributed-runner-process
+            if [ "$mode" = malformed ]; then reason=census-unreadable; fi
+            case_check "$([ "$rc" = 3 ] && grep -Fq "KEPT   $oldest reason=toctou:$reason" <<<"$out" &&
+                grep -Fq 'stopped=census-unknown' <<<"$out" && grep -Fq 'reaped=0 pruned=0 ' <<<"$out" &&
+                [ -f "$inst/.cache/ent1/blob" ] && [ -f "$inst/.cache/ent2/blob" ] &&
+                [ -f "$inst/.cache/ent3/blob" ] && [ -f "$inst/.cache/ent4/blob" ] &&
+                [ -f "$oldest/blob" ] && echo 0 || echo 1)" \
+                "live prune stops on $reason during the scan and keeps all five entries (rc=$rc)" ;;
+        *) return 1 ;;
+    esac
     return $((CASE_FAIL > 0))
 }
 
@@ -2895,7 +2920,10 @@ expect_pass "census ingestion and trailer" case_census_input "$OWNER"
 expect_pass "custom shared cache overlap" case_shared_overlap "$OWNER"
 expect_pass "physical shared cache ancestors" case_shared_ancestors "$OWNER"
 expect_pass "managed cache revalidation" case_late_tag "$OWNER"
-expect_pass "live candidate revalidation" case_live_scan_tag "$OWNER"
+expect_pass "live candidate revalidation" case_live_scan "$OWNER" tag
+expect_pass "late unattributed listener during live prune" case_live_scan "$OWNER" listener
+expect_pass "malformed census during live prune" case_live_scan "$OWNER" malformed
+expect_pass "valid census during live prune" case_live_scan "$OWNER" clean
 expect_pass "worker during tag scan" case_scan_worker "$OWNER" 2
 expect_pass "no worker race after the final census" case_scan_worker "$OWNER" 3
 expect_pass "managed scratch entries" case_scratch_uv "$OWNER"
