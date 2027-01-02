@@ -600,38 +600,104 @@ for scenario in ("mount", "open", "replace", "young", "foreign", "nested"):
     for f in opened:
         f.close()
 
-# Model a different user's unsearchable directory without requiring chown.
-from types import SimpleNamespace
-import errno
+# Resume denied walks against real links while controlling both permission boundaries.
+import errno, subprocess
 root = base / "foreign-args"
 root.mkdir()
-held = root / "uv-held.lock"
-held.touch()
-os.utime(held, (1, 1))
+held, idle = root / "uv-held.lock", root / "uv-idle.lock"
 private = base / "foreign-private"
-private.mkdir(mode=0o000)
+private.mkdir()
+alias = private / "alias"
+config = private / "config.json"
+config.touch()
 lstat = os.lstat
-def foreign_lstat(path, **kwargs):
-    if path == str(private):
-        return SimpleNamespace(st_mode=lstat(path).st_mode, st_uid=os.geteuid() + 1)
+readlink = os.readlink
+shared = worker.shared_paths
+
+def denied(path, **kwargs):
     if os.path.dirname(path) == str(private):
         raise PermissionError(errno.EACCES, "permission denied", path)
-    return lstat(path, **kwargs)
+    return (readlink if case == "readlink" else lstat)(path, **kwargs)
 
-try:
-    for arg, kept in ((private / "alias" / held.name, True), (private / "config.json", False)):
-        record = ("22", "/", None, "/", [("22", "/", "/")], [str(arg)])
-        with patch.object(worker, "process_args", return_value=[record]), \
-             patch.object(worker, "census", return_value=(set(), set())), \
-             patch("os.lstat", foreign_lstat):
-            assert worker.sweep(str(root), "apply", "86400") == 0
-        assert held.is_file() == kept, arg
-finally:
-    private.chmod(0o700)
+def resolve(argv, data=None):
+    assert argv == ["/usr/bin/python3", "-ISB", "-c", worker.RESOLVE_LINKS]
+    assert len(json.loads(data)["walks"]) == 1
+    probe = denied if case == "unresolved" else lstat
+    with patch("os.lstat", probe), patch("os.readlink", readlink), patch("sys.stdin", io.BytesIO(data)), \
+         patch("sys.stdout", io.StringIO()) as result:
+        exec(worker.RESOLVE_LINKS, {})
+    return result.getvalue().encode()
+
+def unprivileged_paths(path):
+    with patch("os.geteuid", return_value=1000):
+        return shared(path)
+
+def age_controls():
+    for file in (held, idle):
+        file.touch()
+        os.utime(file, (1, 1))
+
+for case in ("direct", "readlink", "self", "thread-self", "config", "unresolved"):
+    age_controls()
+    if alias.is_symlink():
+        alias.unlink()
+    arg = alias
+    cwd = str(base)
+    if case in ("direct", "readlink", "unresolved"):
+        alias.symlink_to(held)
+    elif case == "config":
+        arg = config
+    else:
+        alias.symlink_to("/proc/" + case + "/cwd")
+        arg = alias / held.name
+        if case == "self":
+            cwd = str(root)
+    tasks = [("22", cwd, "/"), ("23", str(root), "/")]
+    record = ("22", cwd, None, "/", tasks, [str(arg), str(arg)])
+    with patch.object(worker, "process_args", return_value=[record]), \
+         patch.object(worker, "census", return_value=(set(), set())), \
+         patch.object(worker, "shared_paths", side_effect=unprivileged_paths), \
+         patch.object(worker, "privileged", side_effect=resolve) as probe, \
+         patch("os.readlink" if case == "readlink" else "os.lstat", denied), patch("sys.platform", "linux"), \
+         patch.dict(os.environ, LP_PROC_ROOT=""), patch("signal.alarm"), patch("signal.signal"), \
+         patch("sys.argv", ["worker", str(root), "apply", "86400", "60"]), \
+         patch("sys.stdout", io.StringIO()) as output, patch("sys.stderr", io.StringIO()) as errors:
+        rc = worker.main()
+    assert rc == (3 if case == "unresolved" else 0), (case, rc, errors.getvalue())
+    assert held.is_file() == (case != "config"), (case, output.getvalue())
+    assert idle.is_file() == (case == "unresolved"), (case, output.getvalue())
+    assert probe.called, case
+    if case == "unresolved":
+        assert "PermissionError" in errors.getvalue() and "REMOVED " not in output.getvalue()
+    print("PASS foreign arguments", case)
+
+if sys.platform == "linux" and os.geteuid() and pathlib.Path("/usr/bin/sudo").exists() and \
+        subprocess.run(["/usr/bin/sudo", "-n", "true"], capture_output=True).returncode == 0:
+    age_controls()
+    private = base / "root-private"
+    alias = private / "alias"
+    sudo = ["/usr/bin/sudo", "-n"]
+    subprocess.run([*sudo, "mkdir", "-m", "0700", str(private)], check=True)
+    try:
+        subprocess.run([*sudo, "ln", "-s", str(held), str(alias)], check=True)
+        assert private.stat().st_uid == 0 and private.stat().st_mode & 0o777 == 0o700
+        assert not os.access(private, os.X_OK)
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(alias)]) as holder:
+            try:
+                result = subprocess.run(["bash", str(here / "reap-tmp-scratch.sh"), "--apply", "--root", str(root)],
+                                        capture_output=True, text=True)
+                assert holder.poll() is None and result.returncode == 0, (result.stdout, result.stderr)
+                assert "census=ok candidates=1 reaped=1 kept=1 " in result.stdout, result.stdout
+                assert held.is_file() and not idle.exists()
+                print("PASS live host census with root-owned direct alias")
+            finally:
+                holder.terminate()
+    finally:
+        subprocess.run([*sudo, "rm", "-f", "--", str(alias)], check=True)
+        subprocess.run([*sudo, "rmdir", "--", str(private)], check=True)
 
 # A controller can name a path without opening it. Resolving a link must
 # not erase the original path to the link itself.
-import subprocess
 for spelling in ("absolute", "relative", "alias", "long", "equals"):
     root = base / spelling
     root.mkdir()

@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections import deque
 
 FILE = re.compile(r"(?:pi-bash-[\w.-]+\.log|uv-[\w.-]+\.lock|gh-rest-read\.[\w-]+"
                   r"|pi-reap-git\.[\w-]+\.ct|pi-reap-pr(?:rows|seen|calls|err|dead|h|he|une-start|une-now)?\.[\w-]+)")
@@ -18,8 +19,9 @@ TREE = re.compile(r"(?:pi-verify|pi-test|vfy)-[\w.-]+")
 MARKER = ".pi-tmp-scratch"
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
-# Only this read-only probe needs cross-uid visibility. Run an isolated system
-# interpreter without site imports. No paths from the caller are opened as root.
+# Cross-user probes run in an isolated system interpreter without site imports.
+# PROC opens only kernel records. RESOLVE_LINKS inspects denied process-table
+# paths with lstat/readlink only, never opening caller paths.
 PROC = r"""
 import ctypes, json, os, time
 
@@ -141,10 +143,64 @@ print(json.dumps([list(seen), list(mounts)]))
 """
 
 
-def privileged(argv):
+RESOLVE_LINKS = r"""
+import errno, json, os, stat, sys
+from collections import deque
+
+data = json.load(sys.stdin)
+captured = data["captured"]
+walks = data["walks"]
+paths = set()
+while walks:
+    process, tasks, prefix, remaining, thread, links = walks.pop()
+    parts = deque(remaining)
+    while parts:
+        part = parts.popleft()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            prefix = os.path.dirname(prefix)
+            continue
+        parent = prefix
+        prefix = os.path.join(parent, part)
+        paths.add(prefix)
+        if sys.platform == "linux" and prefix == "/proc/self":
+            target = process
+        elif sys.platform == "linux" and prefix == "/proc/thread-self":
+            if thread is None:
+                if links < 40:
+                    for task in tasks:
+                        walks.append((process, tasks, "/", [*task.split("/"), *parts], task, links + 1))
+                break
+            target = thread
+        elif prefix in captured:
+            target = captured[prefix]
+            if target is None:
+                raise ValueError("missing process link")
+        else:
+            try:
+                if not stat.S_ISLNK(os.lstat(prefix).st_mode):
+                    continue
+                target = os.readlink(prefix)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as error:
+                if error.errno == errno.ENAMETOOLONG:
+                    continue
+                raise
+        links += 1
+        if links > 40:
+            break
+        prefix = "/" if target.startswith("/") else parent
+        parts.extendleft(reversed(target.split("/")))
+print(json.dumps(list(paths)))
+"""
+
+
+def privileged(argv, data=None):
     if os.geteuid():
         argv = ["/usr/bin/sudo", "-n"] + argv
-    result = subprocess.run(argv, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    result = subprocess.run(argv, input=data, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.stderr:
         raise ValueError("process inspection reported a warning")
     return result.stdout
@@ -398,6 +454,7 @@ def process_args():
 
 def shared_paths(root):
     paths = set()
+    blocked = set()
 
     captured = {}
     processes = []
@@ -424,15 +481,15 @@ def shared_paths(root):
             capture(task, directory, exe, task_root)
             directories.add(directory)
             tasks.append(task)
-        processes.append((process, tasks, directories, exe, argv))
+        processes.append((process, tuple(tasks), directories, exe, argv))
 
     def remember(value, thread=None, links=0):
         # Preserve every component, including an alias followed by another
         # symlink that would resolve outside a disposable tree.
         prefix = "/"
-        parts = value.split("/")[::-1]
+        parts = deque(value.split("/"))
         while parts:
-            part = parts.pop()
+            part = parts.popleft()
             if part in ("", "."):
                 continue
             if part == "..":
@@ -448,7 +505,7 @@ def shared_paths(root):
                 # thread-self again. Each branch has its own hop budget.
                 if thread is None:
                     if links < 40:
-                        suffix = "/".join(reversed(parts))
+                        suffix = "/".join(parts)
                         for task in tasks:
                             remember(task + "/" + suffix, task, links + 1)
                     return
@@ -459,35 +516,27 @@ def shared_paths(root):
                     raise ValueError("missing process link")
             else:
                 try:
-                    info = os.lstat(prefix)
+                    if not stat.S_ISLNK(os.lstat(prefix).st_mode):
+                        continue
+                    target = os.readlink(prefix)
                 except (FileNotFoundError, NotADirectoryError):
                     continue
+                except PermissionError as error:
+                    if (error.errno != errno.EACCES or os.environ.get("LP_PROC_ROOT") or os.geteuid() == 0
+                            or parent == root or parent.startswith(root + "/")):
+                        raise
+                    # The unseen component itself may alias a differently named file.
+                    blocked.add((process, tasks, parent, (part, *parts), thread, links))
+                    return
                 except OSError as error:
                     if error.errno == errno.ENAMETOOLONG:
                         continue
-                    if (error.errno != errno.EACCES or prefix.startswith("/proc/")
-                            or parent == root or parent.startswith(root + "/")):
-                        raise
-                    try:
-                        owner = os.lstat(parent).st_uid
-                    except OSError as cause:
-                        raise error from cause
-                    if owner == os.geteuid():
-                        raise
-                    # A foreign daemon's private directory may hide an alias.
-                    # Protect every possible scratch name in the unseen suffix.
-                    for component in [part, *parts]:
-                        if component not in ("", ".", ".."):
-                            paths.add(os.path.join(root, component))
-                    break
-                if not stat.S_ISLNK(info.st_mode):
-                    continue
-                target = os.readlink(prefix)
+                    raise
             links += 1
             if links > 40:
                 break
             prefix = "/" if target.startswith("/") else parent
-            parts.extend(target.split("/")[::-1])
+            parts.extendleft(reversed(target.split("/")))
 
     for process, tasks, directories, exe, argv in processes:
         for directory in directories:
@@ -503,6 +552,13 @@ def shared_paths(root):
                 else:
                     for directory in directories:
                         remember(os.path.join(directory, spelling))
+    if blocked:
+        data = json.dumps({"captured": captured, "walks": list(blocked)}).encode()
+        resolved = json.loads(privileged(["/usr/bin/python3", "-ISB", "-c", RESOLVE_LINKS], data=data))
+        if not isinstance(resolved, list) or not resolved or not all(
+                isinstance(path, str) and path.startswith("/") for path in resolved):
+            raise ValueError("invalid resolved paths")
+        paths.update(resolved)
     if not paths:
         raise ValueError("empty shared census")
     return paths
@@ -685,14 +741,18 @@ def sweep_directory(root, fd, mode, seconds):
     return 4 if failed else 5 if mode == "dry-run" and candidates else 0
 
 
-if __name__ == "__main__":
+def main():
     try:
         limit = int(sys.argv[4])
         if limit <= 0:
             raise ValueError("invalid watchdog")
         signal.signal(signal.SIGALRM, signal.SIG_DFL)
         signal.alarm(limit)
-        sys.exit(sweep(*sys.argv[1:4]))
+        return sweep(*sys.argv[1:4])
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print("reap-tmp-scratch: refusing:", type(error).__name__, str(error)[:140], file=sys.stderr)
-        sys.exit(3)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
