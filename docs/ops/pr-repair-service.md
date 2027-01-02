@@ -231,7 +231,13 @@ erases) and never a checkout the reaper may reclaim. Both new scripts are declar
 
 ## What is NOT claimed here
 
-- **No Mac activation.** A Mac's repair loop is a launchd job / `nohup` loop, and its blocker is TCC
+- **No Mac activation for the Linux repair service.** The Mac PR Doctor LaunchAgent
+  first uses its configured checkout or another checkout proven by `REPO` or the
+  working directory. If none proves the requested repo, it tries
+  `$HOME/<repository-name>`. Put a durable checkout outside protected directories
+  there or point the machine's `repos.conf` entry at one. PR Doctor verifies its
+  GitHub origin before using it for dispatch. A Mac's repair loop is a launchd job /
+  `nohup` loop, and its blocker is TCC
   (#2709 §4), not a missing unit. The installer refuses Darwin rather than installing a unit that
   cannot supervise anything.
 - **No parity readout.** Per-machine capability parity (one surface saying `ACTIVE | REFUSING(reason) |
