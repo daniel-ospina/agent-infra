@@ -4079,6 +4079,7 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
     dir="$(mktemp -d "$dir/$slug.XXXXXX")" || return 1
     # Pin the new directory until stampable_backup returns, even if its name is reused.
     exec 7<"$dir" || return 1
+    _bk="$dir/$slug"
     patch="$dir/$slug.patch"
     tarf="$dir/$slug.untracked.tar.gz"
     listf="$(mktemp "${TMPDIR:-/tmp}/pi-reap-bk-list.XXXXXX")" || return 1
@@ -4173,7 +4174,6 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
         printf 'created=%s\n' "$("$DATE_BIN" -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
     } >"$dir/$slug.manifest" 2>/dev/null || { rm -f "$out" "$listf"; return 1; }
     log "BACKUP captured $path (tracked=$nt untracked=$nu ahead=$ahead)"
-    _bk="$dir/$slug"
     rm -f "$out" "$listf"
     return 0
 }
@@ -4209,13 +4209,19 @@ os.rmdir(private, dir_fd=day_fd)
 
 # Keep descriptor 7 local to this subshell. Only publish a usable prefix.
 stampable_backup() (
-    local p="$1" _gd="$5" _bk
-    backup_before_removal "$p" "$2" "$3" "$4" || return 1
-    if ! payload_stamp "$p" "$_bk" "$_gd" >/dev/null; then
-        discard_unstampable_backup "$_bk" || log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
-        return 2
+    local p="$1" _gd="$5" _bk="" rc=0
+    if ! backup_before_removal "$p" "$2" "$3" "$4"; then
+        rc=1
+    elif ! payload_stamp "$p" "$_bk" "$_gd" >/dev/null; then
+        rc=2
+    else
+        printf '%s\n' "$_bk"
+        return 0
     fi
-    printf '%s\n' "$_bk"
+    if [ -n "$_bk" ]; then
+        discard_unstampable_backup "$_bk" || log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
+    fi
+    return "$rc"
 )
 
 # delete_lane_branch <branch-ref> <expected-oid> — remove the BRANCH half of a lane-residue record.

@@ -1777,7 +1777,14 @@ for class in interrupted-add abandoned-wip; do
                 continue ;;
             capture-*)
                 assert_eq "$RC" 4 "$ENV backup failed"
-                assert_contains "$(cat "$T/$ENV/reap.log")" "BACKUP-FAIL $WT concealed index entries cannot be backed up" "$ENV refusal logged" ;;
+                assert_contains "$(cat "$T/$ENV/reap.log")" "BACKUP-FAIL $WT concealed index entries cannot be backed up" "$ENV refusal logged"
+                OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+                    REAP_WT_BACKUP_DIR_OVERRIDE="$T/$ENV/backups" \
+                    run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+                assert_eq "$RC" 4 "$ENV repeat backup refused"
+                assert_contains "$OUT" "reason=$class" "$ENV retry selected forced class"
+                retained="$(cd "$T/$ENV/backups" && find . ! -type d -o -path './*/*')" || exit 1
+                assert_eq "$retained" "" "$ENV repeated refusals leave no partial capture" ;;
             recheck-*)
                 assert_file "$injected" "$ENV flag set after capture"
                 assert_eq "$RC" 0 "$ENV safe skip"
