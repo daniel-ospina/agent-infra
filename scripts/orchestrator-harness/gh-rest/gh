@@ -706,7 +706,9 @@ print(json.dumps(out))' "$__runs_f" "$__sts_f" | emit || __proj_rc=$?
   [ -n "$LABELS" ] && q="$q&labels=$LABELS"
   if [ -n "${GH_REST_LANE_WRAPPER:-}" ]; then
     # One page covers the requested limit, so one budgeted invocation is one REST read.
-    raw="$(read_json 'add // []' api "repos/$REPO/pulls?state=open&per_page=${LIMIT:-30}")" \
+    raw="$(read_json 'if length == 1 and (.[0] | type == "array") then .[0]
+                      else error("expected one JSON array from the PR list endpoint") end' \
+      api "repos/$REPO/pulls?state=open&per_page=${LIMIT:-30}")" \
       || die "the PR list read failed (the refusal is on stderr)"
   else
     raw="$(read_json 'add // []' api --paginate "repos/$REPO/pulls?$q")" \

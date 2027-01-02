@@ -29,12 +29,13 @@ HELPER="$SELF_DIR/../gh-limit.py"
 
 # Dispatch before entering the helper so a translated read takes the quota lock only once.
 # An adapter fallback comes back at depth 1 and follows the original guarded path.
+# REST projection requires external jq even when the caller does not pass --jq.
 REST_ADAPTER="$SELF_DIR/../gh-rest/gh"
 case "${1:-} ${2:-}" in
   "pr list"|"pr view"|"issue view")
     if [ "${HARNESS_GH_SHIM_DEPTH:-0}" -eq 0 ] &&
        [ -z "${GH_LIMIT_REAL_GH:-}" ] && [ -f "$HELPER" ] &&
-       [ -f "$REST_ADAPTER" ] && [ -x "$REST_ADAPTER" ] &&
+       command -v jq >/dev/null 2>&1 && [ -f "$REST_ADAPTER" ] && [ -x "$REST_ADAPTER" ] &&
        grep -Fxq '# harness-gh-rest-lane-reads-v1' <(head -c 8192 "$REST_ADAPTER" 2>/dev/null); then
       export GH_REST_LANE_WRAPPER="$SELF_REAL" GH_REST_LIMIT_HELPER="$HELPER"
       exec "$REST_ADAPTER" "$@"
