@@ -118,12 +118,28 @@ for sep, inside in itertools.product((" ", "\t", "\n", "-"), (False, True)):
         check("missing holder cwd", linux, 3)
         (missing / "cwd").symlink_to(cwd)
         missing.rename(cmdline.parent)
+        private = base / "private"
+        private.mkdir(mode=0o700)
+        for target in ("/proc/self/cwd", "/proc/thread-self/cwd", str(absolute)):
+            alias = private / "alias"
+            alias.symlink_to(target)
+            arg = alias if target == str(absolute) else alias / absolute.name
+            cmdline.write_bytes(b"wait\0" + os.fsencode(arg) + b"\0uv-rel.lock\0")
+            check("readable alias " + target, linux, 0)
+            if os.geteuid():
+                private.chmod(0)
+                try:
+                    check("unreadable alias " + target, linux, 3)
+                finally:
+                    private.chmod(0o700)
+            alias.unlink()
         cmdline.write_bytes(raw)
     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args], cwd=cwd) as holder:
         try:
             pids = [os.getpid(), holder.pid]
-            (base / "lsof.data").write_bytes(b"".join(
-                b"p%d\0\nn" % pid + lsof_name(path) + b"\0\n" for pid, path in zip(pids, (os.getcwd(), cwd))))
+            lsof = base / "lsof.data"
+            rows = [b"p%d\0\nn" % pid + lsof_name(path) + b"\0\n" for pid, path in zip(pids, (os.getcwd(), cwd))]
+            lsof.write_bytes(b"".join(rows))
             ps = base / "ps.data"
             first = b"  %d\n" % pids[0]
             second = b"  %d\n" % holder.pid
@@ -136,6 +152,9 @@ for sep, inside in itertools.product((" ", "\t", "\n", "-"), (False, True)):
                     ps.write_bytes(data)
                     check(label, portable, 3)
                 ps.write_bytes(first + second)
+                lsof.write_bytes(rows[0])
+                check("missing lsof pid", portable, 3)
+                lsof.write_bytes(b"".join(rows))
                 check("missing ps", dict(portable, LP_PS_PROBE=str(base / "absent")), 3)
                 (base / "ps").write_text('#!/bin/sh\ncat "$0.data"\nexit 1\n')
                 check("failed ps", portable, 3)
@@ -562,20 +581,54 @@ for scenario in ("mount", "open", "replace", "young", "foreign", "nested"):
                 candidate.rename(root / "original")
                 candidate.touch()
                 os.utime(candidate, (1, 1))
-            else:
+            elif scenario == "young":
                 candidate.touch()
             yield set(), set()
     original = worker.census
     observations = checks()
     with patch.object(worker, "shared_paths", return_value=set()), \
          patch.object(worker, "census", side_effect=observations), \
-         patch("os.geteuid", return_value=-1 if scenario == "foreign" else os.getuid()):
+         patch("os.geteuid", return_value=-1 if scenario == "foreign" else os.getuid()), \
+         patch("sys.stdout", new_callable=io.StringIO) as output:
         assert worker.sweep(str(root), "apply", "86400") == 0
+    print(output.getvalue(), end="")
+    if scenario == "foreign":
+        assert f"KEPT {candidate} reason=ownership-device-or-age" in output.getvalue().splitlines()
     assert candidate.exists()
     if scenario == "nested":
         assert (candidate / "evidence").is_file()
     for f in opened:
         f.close()
+
+# Model a different user's unsearchable directory without requiring chown.
+from types import SimpleNamespace
+import errno
+root = base / "foreign-args"
+root.mkdir()
+held = root / "uv-held.lock"
+held.touch()
+os.utime(held, (1, 1))
+private = base / "foreign-private"
+private.mkdir(mode=0o000)
+lstat = os.lstat
+def foreign_lstat(path, **kwargs):
+    if path == str(private):
+        return SimpleNamespace(st_mode=lstat(path).st_mode, st_uid=os.geteuid() + 1)
+    if os.path.dirname(path) == str(private):
+        raise PermissionError(errno.EACCES, "permission denied", path)
+    return lstat(path, **kwargs)
+
+try:
+    for arg, kept in ((private / "alias" / held.name, True), (private / "config.json", False)):
+        record = ("22", "/", None, "/", [("22", "/", "/")], [str(arg)])
+        with patch.object(worker, "process_args", return_value=[record]), \
+             patch.object(worker, "census", return_value=(set(), set())), \
+             patch("os.lstat", foreign_lstat):
+            assert worker.sweep(str(root), "apply", "86400") == 0
+        assert held.is_file() == kept, arg
+finally:
+    private.chmod(0o700)
+
 # A controller can name a path without opening it. Resolving a link must
 # not erase the original path to the link itself.
 import subprocess

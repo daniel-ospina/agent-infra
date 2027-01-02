@@ -1,6 +1,7 @@
 """Bounded by reap-tmp-scratch.sh. Never follow a directory entry when removing it."""
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -457,15 +458,29 @@ def shared_paths(root):
                 if target is None:
                     raise ValueError("missing process link")
             else:
-                if sys.platform == "linux" and prefix.startswith("/proc/"):
-                    # islink would suppress permission errors on other
-                    # process links, such as a file descriptor.
-                    try:
-                        if not stat.S_ISLNK(os.lstat(prefix).st_mode):
-                            continue
-                    except (FileNotFoundError, NotADirectoryError):
+                try:
+                    info = os.lstat(prefix)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as error:
+                    if error.errno == errno.ENAMETOOLONG:
                         continue
-                elif not os.path.islink(prefix):
+                    if (error.errno != errno.EACCES or prefix.startswith("/proc/")
+                            or parent == root or parent.startswith(root + "/")):
+                        raise
+                    try:
+                        owner = os.lstat(parent).st_uid
+                    except OSError as cause:
+                        raise error from cause
+                    if owner == os.geteuid():
+                        raise
+                    # A foreign daemon's private directory may hide an alias.
+                    # Protect every possible scratch name in the unseen suffix.
+                    for component in [part, *parts]:
+                        if component not in ("", ".", ".."):
+                            paths.add(os.path.join(root, component))
+                    break
+                if not stat.S_ISLNK(info.st_mode):
                     continue
                 target = os.readlink(prefix)
             links += 1
