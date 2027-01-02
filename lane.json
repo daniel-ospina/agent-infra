@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18136.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16255-runner-tool-contract-hardening"
+    },
+    {
+      "kind": "sha",
+      "value": "3e0875a9796359b4dcef0437173590a00a5de219"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18136"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2839,
+  "ended_at": 1798889679,
+  "exit_code": 1,
+  "heartbeat_at": 1798889679,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-18136-1798886840-p2354712-6d912370",
+  "lease_until": 1798926279,
+  "pid": 2354712,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798886840,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-18136",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18136"
+}
