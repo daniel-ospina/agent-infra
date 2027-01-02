@@ -822,7 +822,7 @@ except (TypeError, ValueError):
     pending_count = 0
 waiting = bool(thread.get("waitingForInput") is True or pending_count > 0)
 
-if show is None:
+if not show or show.get("error") or thread.get("threadId") != rec.get("threadId"):
     norm = "unknown"
 elif waiting:
     norm = "needs_input"
@@ -849,6 +849,8 @@ out = {
     "waitingForInput": waiting,
     "status": norm,
     "objectiveStatus": "unverified",
+    "reconciliationGap": ("Conditional T3 action unavailable" if norm in ("completed", "failed")
+                          else "T3 thread status unavailable" if norm == "unknown" else None),
     "rawStatus": raw_status,
     "error": (show or {}).get("error"),
 }

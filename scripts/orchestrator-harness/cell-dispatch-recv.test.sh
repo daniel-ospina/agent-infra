@@ -2355,6 +2355,10 @@ case "${1:-}" in
     printf '{"eligible":true,"reason":"","t3_version":"t3 v0.1.16","environment_id":"env-4952","connect_reachable":true,"lan_enabled":false,"provider":"pi","provider_enabled":true}\n'
     exit 0 ;;
   --status)
+    if [ "${T3_STUB_TERMINAL:-0}" = "1" ]; then
+      printf '{"threadId":"mcp:4952","status":"completed","waitingForInput":false,"reconciliationGap":"Conditional T3 action unavailable"}\n'
+      exit 0
+    fi
     printf '{"surface":"t3","name":"%s","threadId":"%s","runId":"run:4952","link":"https://app.t3.codes/t/4952","worktreePath":"/tmp/wt-4952","waitingForInput":true,"status":"needs_input"}\n' "${2:-}" "${T3_STUB_TID:-mcp:4952}"
     exit 0 ;;
   *)
@@ -2405,6 +2409,12 @@ _t3_ver="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
 ck "T4952e surface=t3 verify reports run-live with waiting_for_input=true (rc=$_t3_ver_rc)" \
   "$([ "$_t3_ver_rc" -eq 0 ] && [ "$(jsonf outcome "$_t3_ver")" = "run-live" ] && \
      [ "$(jsonf t3_status "$_t3_ver")" = "needs_input" ] && [ "$(jsonf waiting_for_input "$_t3_ver")" = "True" ] && echo 0 || echo 1)"
+
+_t3_terminal="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" T3_STUB_TERMINAL=1 \
+  bash "$RECV" verify --dispatch-id "$_t3_did" --name headed-1 2>/dev/null)"; _t3_terminal_rc=$?
+ck "T5085 terminal handoff reports the conditional action gap" \
+  "$([ "$_t3_terminal_rc" -eq 0 ] && [ "$(jsonf outcome "$_t3_terminal")" = "run-terminal" ] && \
+     [ "$(jsonf reconciliation_gap "$_t3_terminal")" = "Conditional T3 action unavailable" ] && echo 0 || echo 1)"
 
 _t3_didf="4952000011113333"
 _t3_stgf="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
