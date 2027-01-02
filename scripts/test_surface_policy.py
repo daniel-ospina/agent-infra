@@ -350,7 +350,6 @@ def test_hunk_aware_diff_parser_blocks_spoof_and_handles_renames():
         "FAILURE",
         "TIMED_OUT",
         "ACTION_REQUIRED",
-        "CANCELLED",
         "NEUTRAL",
         "SKIPPED",
         "STALE",
@@ -454,6 +453,28 @@ def test_unified_suite_grouping_and_missing_id_worst_case():
         "COMPLETED_NON_SUCCESS",
         False,
     )
+
+
+@pytest.mark.parametrize("success_present", [False, True])
+@pytest.mark.parametrize("source, run", [("graphql", _gql_run), ("rest", _rest_run)])
+def test_cancelled_surface_guard_holds_for_a_result(success_present, source, run):
+    runs = [run(run_id=2, suite_id=200, conclusion="cancelled")]
+    if success_present:
+        runs.append(run(run_id=1, suite_id=100, conclusion="success"))
+    state, _ = sp.classify_check_runs(runs, source=source)
+    assert sp.resolve_surface_verdict("CLEAN_NON_SURFACE", state) == "HOLD_MISSING_CHECK"
+    assert sp.resolve_surface_verdict("TOUCHES_BASELINE", state) == "PARK_HUMAN_BASELINE"
+
+
+def test_complete_rollup_cancellation_needs_no_rest_fallback():
+    def unexpected_rest(_args):
+        pytest.fail("a complete rollup already reported the cancellation")
+
+    state = sp.fetch_and_classify_surface_guard(
+        REPO, H1, file_state="CLEAN_NON_SURFACE",
+        rollup=[_gql_run(conclusion="CANCELLED")], gh_text_fn=unexpected_rest,
+    )
+    assert sp.resolve_surface_verdict("CLEAN_NON_SURFACE", state) == "HOLD_MISSING_CHECK"
 
 
 def test_fetch_rest_check_runs_validation_and_truncation():
@@ -1544,3 +1565,23 @@ def test_orch_parity_farm_layout_and_harness_pin_file(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_INFRA_PATH", pin_repo.name)
     assert (Path(pin_repo.name) / "scripts" / "orchestrator-harness" / "surface_policy.py").is_file()
     assert farm_mod.check_orch_harness_parity() is False
+
+
+def test_default_gh_text_detaches_stdin(monkeypatch):
+    """#5095: _default_gh_text must pass stdin=subprocess.DEVNULL so gh shims never drain caller loops."""
+    captured = {}
+
+    class _FakeProc:
+        returncode = 0
+        stdout = "ok"
+        stderr = ""
+
+    def _fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return _FakeProc()
+
+    monkeypatch.setattr(sp.subprocess, "run", _fake_run)
+    assert sp._default_gh_text(["pr", "view", "1"]) == "ok"
+    assert captured["kwargs"].get("stdin") is sp.subprocess.DEVNULL
+

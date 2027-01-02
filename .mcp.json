@@ -55,16 +55,18 @@
       "cost": "one npx process"
     },
     "tortoise": {
-      "_comment": "HOSTED tortoise MCP (graph-mcp-provision). A repo-local .mcp.json is what mcp-client resolves FIRST for a lane working in this repo, so this tracked copy must carry the same entry the installed base does — otherwise an agent-infra lane on a cell spawns the legacy stdio server (a checkout + venv + local FalkorDB a cell does not have) while `cell-install.sh --verify` reports the base config LAYER VERIFIED. Keep this entry byte-identical in shape to templates/.mcp.base.json's. Auth is env-indirect (${TORTOISE_MCP_API_KEY}, the STANDARD name per skills/research/SKILL.md and #5153/#5343) so no key is ever committed; the credential comes from ~/keys.env (0600), sourced by the lane launcher.",
+      "_comment": "HOSTED tortoise MCP (graph-mcp-provision) pinned to the dedicated Agent Infra graph (#5127). A repo-local .mcp.json is what mcp-client resolves FIRST for a lane working in this repo, so this tracked copy must carry the hosted entry the installed base does — otherwise an agent-infra lane on a cell spawns the legacy stdio server (a checkout + venv + local FalkorDB a cell does not have) while `cell-install.sh --verify` reports the base config LAYER VERIFIED. Transport/auth shape matches templates/.mcp.base.json (the template stays unpinned for other consumers); this repo adds the X-Tortoise-Write-Graph / X-Tortoise-Read-Graphs narrowing headers for config readers, and pi's mcp-client additionally prefers TORTOISE_AGENT_INFRA_API_KEY (graph-bound to g_21f41bcd658a4886b6f4ba7939) when set, falling back to the workspace TORTOISE_MCP_API_KEY with narrowing headers + explicit graph. Auth stays env-indirect so no key is ever committed; credentials come from ~/keys.env (0600), sourced by the lane launcher.",
       "type": "http",
       "url": "https://api.premiselabs.co/mcp/",
       "headers": {
-        "Authorization": "Bearer ${TORTOISE_MCP_API_KEY}"
+        "Authorization": "Bearer ${TORTOISE_MCP_API_KEY}",
+        "X-Tortoise-Write-Graph": "g_21f41bcd658a4886b6f4ba7939",
+        "X-Tortoise-Read-Graphs": "g_21f41bcd658a4886b6f4ba7939"
       },
       "lazy": true,
       "idleTimeoutMs": 900000,
       "timeoutMs": 60000,
-      "purpose": "Memory graph (Tortoise, hosted) — read before you derive, write what you learn",
+      "purpose": "Memory graph (Tortoise, hosted Agent Infra graph g_21f41bcd658a4886b6f4ba7939) — read before you derive, write what you learn",
       "whenToLoad": "any lane: graph read before research, write-back after (`mcp_load tortoise`)",
       "cost": "one HTTP session; lazy, so nothing is paid while it sleeps"
     },

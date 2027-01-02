@@ -53,7 +53,7 @@ steps:
 >
 > **Unified v3.3.0** — agent-neutral. Consolidates Claude (v1.8.0) and Pi (v2.0.0) versions. Test coverage Step 0, **5 merged reviewers** (A Guidance & History, B Correctness & Security with the bug scan's two ordered passes, C Architecture & Data, D Surface & Config, E Infrastructure — conditional), convergence-gated fixer loop, `--standard-tier` flag, Supabase error logging, merge-dedup step. Uses agent-neutral sub-agent dispatch.
 >
-> **v3.3.0 (reviewer merge).** The 11 dispatch slots are merged into 5 reviewers **by concern** — every former lens is covered by exactly one merged reviewer, and the bug scan's two passes stay two passes in order. `RISK_CLASS` (from `proportional-gates` §Change Classification) now **caps the count of the A/B/C/D panel**, at the counts `proportional-gates` §Review Cycles owns (Low 1, Low-Medium 2, Medium-High 3, High 4 — read its table; it is the single owner). The panel is filled in priority order — **B** (Correctness & Security), then the first surface-matched reviewer, then **A** (Guidance & History), then the second — and truncated to the class's count. File surfaces (`UI_TOUCHED`/`ARCH_TOUCHED`/`DATA_TOUCHED`/`CONFIG_TOUCHED`) therefore select **which** reviewers fill the panel and which **sections** of C/D apply — never **how many** run. `INFRA_RISK` scales depth inside the single reviewer E, which is appended whenever it is set — **at every class, Low included** (infra files are never trivial, Step 0.8) — and is never counted against the panel cap. Low starts with B's two bug-scan passes in order and requires fresh review after any fix. `ISSUE:` block shape and `check_type` values are unchanged. Supersedes the reviewer-*count* clause of agent-infra #80 (owner directive 2026-09-30, *"let's merge reviewers"*); surface-first **detection** is preserved.
+> **v3.3.0 (reviewer merge).** The 11 dispatch slots are merged into 5 reviewers **by concern** — every former lens is covered by exactly one merged reviewer, and the bug scan's two passes stay two passes in order. Step 4 owns panel selection, priority and the independent infrastructure review. Low starts with B's two bug-scan passes in order and requires fresh review after any fix. `ISSUE:` block shape and `check_type` values are unchanged. Supersedes the reviewer-*count* clause of agent-infra #80 (owner directive 2026-09-30, *"let's merge reviewers"*); surface-first **detection** is preserved.
 
 # Code Review
 
@@ -66,6 +66,10 @@ Provide a code review for the given pull request.
 - `PR_NUMBER`: the pull request number to review
 - `--re-review`: follow-up review after fix commits; see Smart Re-Review
 - `--standard-tier`: reduced 2-agent review (Guidance Compliance + Bug Scan — pass 1 only, the blind diff scan; the deep pass 2 is skipped)
+
+Before collecting the diff on any route, capture `REVIEWED_HEAD` with
+`gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid'`. Review that commit.
+Set `RE_REVIEW=true` only for `--re-review`. Keep the reviewed SHA through Step 10.
 
 **Routing:**
 - `--standard-tier` present → skip to **Standard-Tier Review**
@@ -684,12 +688,14 @@ evidence. Log one line per cycle with the source, decision and observed result. 
 research for that cycle’s fix and fresh scan. Shorten or remove repetitive internal commentary
 once. Never start a cycle solely to polish it. Keep wrong executable instructions in scope.
 
+<!-- contract:panel-dispatch:start -->
 **The risk class caps the count of the A/B/C/D panel. The file surface selects *which*
 reviewers fill it — it never decides how many run.** Read the count and the first checkpoint from
 `proportional-gates` §Review Cycles (the single owner of reviewer counts and first checkpoints — do
 not restate its cells here) and the class from §Change Classification (`RISK_CLASS`, resolved
 in Step 3.6).
 
+- **Require distinct lenses or distinct model families** for parallel reviewers. Preserve the assigned roles even when the models differ. The single frontier verifier default applies only before code review.
 - **Fill in priority order, then truncate.** **B** (Correctness & Security) first, then the
   first surface-matched reviewer, then **A** (Guidance & History), then the second
   surface-matched reviewer — truncated to the class's count. So a surface match can *displace*
@@ -707,24 +713,29 @@ in Step 3.6).
 - The **ratings** scale **depth inside** each merged reviewer. The class does not — it selects
   the panel and its size.
 
-Five merged reviewers, each covering the lenses that were previously separate agents
-(11 → 5; for a normal, non-infrastructure PR only the primary set fires):
+Apply the roles below to the reviewers selected by the dispatch logic.
 
-| Reviewer | Covers | Fires when |
-|----------|--------|------------|
-| **A — Guidance & History** | CLAUDE.md + code-comment compliance; git history/blame; previous PR comments | always (class above Low) |
-| **B — Correctness & Security** | bug scan — **two ordered passes** (blind diff scan, then deep caller/callee); security review | always (at the Low class it is the only panel member) |
-| **C — Architecture & Data** | `ARCH_TOUCHED` → integration + architectural soundness (+ contract completeness at `ARCH_RATING=high`); `DATA_TOUCHED` → schema correctness (+ ontology alignment at `ONTOLOGY_RATING=high`) | `ARCH_TOUCHED` or `DATA_TOUCHED`, **and** it wins a slot in the class's panel (priority fill above) |
-| **D — Surface & Config** | `UI_TOUCHED` → UX consistency/coverage (+ realism at `UX_RATING=high`); `CONFIG_TOUCHED` → config validation | `UI_TOUCHED` or `CONFIG_TOUCHED`, **and** it wins a slot in the class's panel (priority fill above) |
-| **E — Infrastructure** | skill infrastructure; ontology & templates; extension safety — `INFRA_RISK` low/medium/high scales **depth inside this one reviewer** | `INFRA_RISK` is set |
+| Reviewer | Covers |
+|----------|--------|
+| **A — Guidance & History** | CLAUDE.md + code-comment compliance; git history/blame; previous PR comments |
+| **B — Correctness & Security** | bug scan — **two ordered passes** (blind diff scan, then deep caller/callee); security review |
+| **C — Architecture & Data** | `ARCH_TOUCHED` → integration + architectural soundness (+ contract completeness at `ARCH_RATING=high`); `DATA_TOUCHED` → schema correctness (+ ontology alignment at `ONTOLOGY_RATING=high`) |
+| **D — Surface & Config** | `UI_TOUCHED` → UX consistency/coverage (+ realism at `UX_RATING=high`); `CONFIG_TOUCHED` → config validation |
+| **E — Infrastructure** | skill infrastructure; ontology & templates; extension safety — `INFRA_RISK` low/medium/high scales **depth inside this one reviewer** |
+
+Each selected reviewer runs in parallel via Pi `task`. Each receives the PR diff, CLAUDE.md
+paths, affected files, and research context (if any). Append this instruction to every selected
+reviewer's prompt, including each separately reported section of B and E.
+
+> Return an `ISSUE:` block for each reportable finding. If none remain in the assigned section,
+> return `NO ISSUES FOUND` verbatim. A clean section cannot clear findings in another section.
+<!-- contract:panel-dispatch:end -->
 
 Reviewer **C**'s and **D**'s sections are implemented by the catalog skills under
 `skills/reviewers/` — each section below names the catalog it dispatches to, and that catalog is
 the specification (these sections are routing glosses, not a second copy of the checks).
 
-Each selected reviewer runs in parallel via Pi `task`. Each receives the PR diff, CLAUDE.md
-paths, affected files, and research context (if any), and returns `ISSUE:` blocks or
-`NO ISSUES FOUND`. The `ISSUE:` block shape and every `check_type` value are unchanged **except
+The `ISSUE:` block shape and every `check_type` value are unchanged **except
 that every block ALSO carries the three disposition fields** established at Step 0.1 — `origin`,
 `file`, `outcome` (#1537). Say so in the brief: *"For every ISSUE you report, add `origin:`
 (`diff` if it is about a file this PR modifies, `process` if it is about this PR's description or
@@ -732,6 +743,7 @@ this review's process, `pre-existing` if the code is not part of this change), `
 are citing, and `outcome:` the wrong outcome this can produce for a user, caller or gate — or
 `none` if you cannot name one."* A block without them is dispositioned `malformed-blocking`
 (`AGENTS.md` → Finding Verification: it must be verified against a primary source anyway).
+After three completed fixes, also include `defect_class: <class>` in each block.
 
 **Dispatch logic** (bash; run it as written — the panel cap must be the class's count and
 nothing else):
@@ -847,7 +859,7 @@ a false PASS for a worktree created under another root.
 
 ```
 
-**Reviewer A — Guidance & History** (always-on; absorbs the former Guidance Compliance and Git History + Previous PR Comments agents — both halves walk the same file history):
+**Reviewer A — Guidance & History**
 ```
 You cover two lenses over the PR changes: guidance compliance, and history/prior context.
 
@@ -948,7 +960,6 @@ ISSUE:
   location: <file path>:<line>
   description: <vulnerability, why exploitable, attacker-controlled input path>
   suggestion: <fix>
-If no high-confidence code-security findings: NO ISSUES FOUND
 
 *Part 2b — Public-repo confidentiality (public repos only; skip if the diff adds/modifies no docs, markdown, or product files):*
 ```
@@ -970,7 +981,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what private content would be published and who/what it exposes>
   suggestion: Move to the private premise-labs repo (or, if intentionally public, remove any private marker and add `audience: public` frontmatter).
-If no confidentiality findings: NO ISSUES FOUND
 
 At `RISK_CLASS=low` run both bug-scan passes in order. Return this reviewer's findings and stop.
 
@@ -1021,8 +1031,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 
 **Reviewer D — Surface & Config** (surface: `UI_TOUCHED` or `CONFIG_TOUCHED` — one dispatch; the flags select which sections apply, ratings scale depth inside them; absorbs the former UX and Config agents):
 
@@ -1084,8 +1092,6 @@ ISSUE:
   description: <what's wrong>
   suggestion: <what to fix>
 
-If no issues: NO ISSUES FOUND
-
 **Reviewer E — Infrastructure** (conditional: dispatched only when `INFRA_RISK` is set; ONE reviewer. `INFRA_RISK` low/medium/high scales **depth inside E** — it selects which of E1/E2/E3 apply, never a reviewer count. Absorbs the former Skill Infrastructure, Ontology & Templates, and Extension Safety agents):
 
 | `INFRA_RISK` | Sections that apply |
@@ -1138,8 +1144,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 *Section E2 — Ontology & Templates* (`INFRA_RISK` = medium and above):
@@ -1182,8 +1186,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 *Section E3 — Extension Safety* (`INFRA_RISK` = high only):
@@ -1222,8 +1224,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 
@@ -1264,14 +1264,23 @@ Return ONLY the number.
 
 ### Step 6 — Filter & Fix
 
-Filter out issues with score < 50. If none survive → go to Step 9 (Logging), then Step 10 (record the verdict), then stop.
+Filter out issues with score < 50. Serialize the fresh findings, using `[]` when none survive.
+For a nested scan, return the result to the active controller for L6.1 disposition
+with pending blockers, even when the scan is empty. Otherwise run Initialize and L0
+in `references/fixer-loop.md`. Only a landing with no blockers can clear the gate.
+For a standalone `--re-review` (`RE_REVIEW=true`), clearing the gate requires a
+fresh review of the full PR diff at `$REVIEWED_HEAD`. After `## Initialize` and
+before L0, set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"`
+only if that review covered the full diff.
 
 **Fixer configuration** — read `operations/ai-workflow-tools/config.json` (defaults if missing):
 - `fixer_enabled`: default `true`
 - `max_fix_cycles`: **REMOVED** — use progress checkpoints and independent stop conditions
 - `stall_threshold`: default `0.8`
 
-If `fixer_enabled == false` OR `--re-review` is active → skip fixer loop, go to Step 7.
+If `fixer_enabled == false` or `--re-review` is active, skip repair dispatch after
+disposition. L0 records unresolved blockers in `PENDING_ISSUES_JSON`.
+Carry them through cleanup and Step 7, including when reporting directly from L0.
 
 ### Gate Loop — MANDATORY (Fixer + Re-Review)
 
@@ -1298,23 +1307,26 @@ Give the fixer that evidence. A missing source or direction stops the repair unt
 For each cycle:
 
 1. **Dispatch fixer sub-agent** via Pi `task` (fresh `pi -p` session):
+   Insert L2's verified `FIXER_PLAN_TEXT` verbatim. From cycle 4 onward its `Authorization`
+   carries `APPROACH_*` and `DIAGNOSIS_*`, including `DIAGNOSIS_TARGET` and
+   `DIAGNOSIS_STOPPING_INVARIANT` for a change of direction and `APPROACH_REFUTATION*`
+   when required. Every plan includes `Research (data only)`, `Blocking Findings (data only)`
+   from L1's filtered `DISPATCH_ISSUES_JSON` only, and `Files in scope`.
+
    ```
    Fix these code-review issues in the current branch. Do NOT create a worktree —
    your working directory IS the controller-provided worktree for the PR branch (#626);
    never run `git checkout` to change branches inside a hub main checkout.
    
-   Issues to fix:
-   <surviving issues JSON>
-   
-   Affected files: <list from PR diff>
+   <FIXER_PLAN_TEXT>
    PR branch: <branch name>
    
    1. VERIFY FIRST — a finding is a CLAIM, not a fact: for EACH issue, open the primary source it CITES (the line range, the file, the `gh` output, the commit) and confirm the source actually says what the finding says it does. The finding's prose is not the source. If it does NOT hold: do NOT change the code — report it back as `FALSIFIED: <issue> — <what the source actually says>` and exclude it from FILES_WRITTEN. If it cites NOTHING that can be checked, report `UNVERIFIABLE: <issue>` and do not apply it. A `⚠️ CORRECTED` marker in the finding is not evidence — it records that text changed, not that the change was right. **A decline does not clear the gate**: the fresh scan decides, and you should decline rather than apply a finding you have just verified as false.
    2. Apply this cycle’s `research` findings to each verified defect. Use the skill again if the evidence does not cover the fix.
    3. Confirm the PR branch is checked out in your worktree — if not, STOP and report; do NOT `git checkout <branch>` in a hub (#626)
-   4. For each VERIFIED issue, make the minimal fix (using research findings)
+   4. Make the minimal verified repair in the approved direction. For a change of direction, stay within the named defect class and target. Stop at the stated invariant.
    5. Commit with message: fix(code-review): automated fixer cycle N — PR #<N>
-   6. Push
+   6. Do NOT push — return control to the controller so L4/L5 validates the commit headline and tree before pushing.
    
    Return FILES_WRITTEN: <comma-separated>, STATUS: done|failed, and any FALSIFIED:/UNVERIFIABLE: lines.
    ```
@@ -1326,8 +1338,14 @@ For each cycle:
    no-change branch, which falls through to the fresh scan instead of exiting clean — exactly for
    this reason).
 
-2. **Re-review**: Run `--re-review` on the new commits. This dispatches FRESH reviewer
-   sub-agents via `task` — they see only the current code, not what was "just fixed."
+2. **Re-review**: Dispatch fresh reviewer sub-agents via `task` on the full
+   `gh pr diff $PR_NUMBER` at `$FIX_HEAD` for every fix, regardless of file count.
+   After verifying full coverage, set `SCAN_SCOPE=full-diff` and
+   `SCAN_VERIFIED_HEAD="$FIX_HEAD"` and return the scan to L6.1. Keep prior conclusions and proposed fixes out of their context.
+   From the third completed fix, include a compact history of defect classes and observed
+   outcomes. Require a single-line `defect_class: <class>` on each `ISSUE:` block
+   and preserve it through disposition. With blockers, require a separate `APPROACH_CHECK` per `review-discipline`
+   and `references/fixer-loop.md` L6. Use a distinct lens or model when available.
 
 3. **Stuckness detection (3-layer algorithm)**:
 
@@ -1424,14 +1442,17 @@ are low-quality).
 
 **Clean exit conditions**
 
-- [ ] A fresh reviewer found zero blockers on the current head. After every fix, use `--re-review`.
+- [ ] A fresh reviewer found zero blockers on the current head. After every fix, review the full diff as in Gate Loop Step 2.
 - [ ] Record issues, fixes, evidence and fresh verdicts in the cycle log. File follow-ups and name
       their issue numbers in the review comment.
 - [ ] For declared threats, also require the coverage verdict, tests, CI and disclosure above.
 
 **Progress checkpoints (#5047).** There is no fixed maximum for productive repairs. Count completed
 fix cycles, excluding the initial review.
-Fresh reviewers and handoffs never reset the count. Use the class row in `proportional-gates`
+Fresh reviewers and handoffs never reset the count. On handoff, recover the count from inherited
+counters and PR fixer commits (fail closed if unreadable), carry pending blockers into L0, and
+stop before dispatch past a checkpoint if the prior cycle's proof cannot be verified in-session.
+Use the class row in `proportional-gates`
 §Review Cycles, tightened for declared threats. Low (`—`, 0) may attempt a researched fix for a
 verified blocker before the first progress check. An unknown class gets no such exemption.
 
@@ -1443,10 +1464,20 @@ At the threshold and after each subsequent fix, authorize **one** further repair
 3. A fresh reviewer identifies remaining blocking wrong outcomes attributable to this diff.
    Missing or malformed evidence blocks continuation. Stalls, convergence, aborts and approval
    requirements take precedence at every cycle count.
-4. **From ten completed fixes onward**, reassess after every fix with blockers. Compare the last
-   result with earlier attempts and explain why the work continues. Record `DIAGNOSIS_CAUSE`,
-   `DIAGNOSIS_ACTION` (`continue`, `change-direction` or `stop`) and `DIAGNOSIS_REASON` in L7 for
-   this cycle. Name the next experiment for a changed direction. Never reuse a prior diagnosis.
+
+**Joint review from three completed fixes.** Apply checks 1–3 and this gate after every
+fix from three onward with blockers, even before a later class checkpoint. Compare prior
+repairs with a structural alternative using fresh class-level `research`. Record the class,
+primary source, alternative, cause, action and reason in L7 for the same cycle and class
+as the reviewer's `APPROACH_CHECK`. For `whack-a-mole-reframe`, block `continue` without
+an evidence-backed `APPROACH_REFUTATION`. Any `change-direction` must name one target
+and a testable stopping invariant within that class. Pass the record to the next fixer.
+At L6, reconcile `APPROACH_CHECK_RAW` with any individual reviewer fields.
+Require fresh evidence and a new diagnosis for each assessment.
+Only dispatch blockers whose `defect_class` exactly matches `APPROACH_CLASS`, including
+case. Retain missing and other classes as pending blockers through aborts and fresh
+reviews. Never file them as follow-ups just because they lack proof. Escalate if none
+match. Never reuse a diagnosis, waive a stall or ask for open-ended refactoring.
 
 A stop or missing proof leaves the review unresolved, including `no-loop-budget` when Low lacks
 continuation evidence. Preserve the exact exit reason and warning
@@ -1454,8 +1485,7 @@ in `references/fixer-loop.md`, then investigate under Step 6.5. A checkpoint nev
 verdict or overrides CI. On a successful disposition with filed follow-ups, retain
 `[PROPORTIONAL] cycles=<N> cap=<B> blocking=0 follow-ups=<#issue,…|none>` in the PR body.
 
-**The loop is not entered at all when nothing blocks.** The Gate Loop's first act is to disposition
-the Step 6 findings; if none is blocking, the round that already ran (Step 4) is the whole review, the
+**No repair runs when nothing blocks.** If L0 finds no Step 6 blocker, the round that already ran (Step 4) is the whole review, the
 follow-ups are filed, and the change lands with `[PROPORTIONAL] cycles=0 cap=<B> blocking=0 …` (`cycles` counts LOOP cycles:
 a pre-loop landing spends none, because Step 4's round is the one that decided it). That
 is the 9-cycle case fixed at its source: the first round decides, and a follow-up never buys a second.
@@ -1511,7 +1541,7 @@ This file enables cross-session staleness detection and loop enforcer integratio
 **FORBIDDEN — these bypass the quality gate entirely:**
 
 - ❌ Run fixer → push → declare done without re-reviewing
-  Fixing without re-reviewing = no review. Always run `--re-review` after fixes.
+  Fixing without re-reviewing = no review. Always run Gate Loop Step 2 after fixes.
 
 - ❌ Self-declare "the fix should address the issue" as completion
   Only a clean re-review (zero **blocking** findings — see the disposition rule) is a valid exit signal.
@@ -1522,7 +1552,7 @@ This file enables cross-session staleness detection and loop enforcer integratio
 
 - ❌ Re-review in the same conversation context
   Confirmation bias makes same-context re-review unreliable.
-  Always use `--re-review` which dispatches fresh `task` sub-agents.
+  Dispatch fresh `task` sub-agents for the full diff.
 
 ### Step 6.5 — Orchestrator Escalation (unattended recovery)
 
@@ -1724,7 +1754,9 @@ if [ -n "$RECORD_SH" ]; then
     # head, which the evidence check then refuses.
     EV_ID="$(gh api --paginate "repos/{owner}/{repo}/issues/<PR_NUMBER>/comments" --jq '.[-1].id' 2>/dev/null | tail -1 || true)"
   fi
-  if [ -z "$HEAD_SHA" ] || [ -z "$EV_ID" ]; then
+  if [ "$HEAD_SHA" != "${REVIEWED_HEAD:-}" ]; then
+    echo "The PR head changed or the reviewed SHA is missing. Review the current head before recording." >&2
+  elif [ -z "$HEAD_SHA" ] || [ -z "$EV_ID" ]; then
     echo "⚠️ record-review: no review artifact could be resolved (HEAD_SHA='${HEAD_SHA:-}', EV_ID='${EV_ID:-}') — NOT recording. Post the review comment, then name it: record-review.sh <PR> <head-sha> clean --evidence 'comment:<id>'" >&2
   else
     "$RECORD_SH" <PR_NUMBER> "$HEAD_SHA" clean --evidence "comment:$EV_ID"
@@ -1954,21 +1986,32 @@ Runs 2 reviewers. Used when full review is disproportionate.
 
 ### Standard-Tier + Re-review
 
-If `--re-review` with `--standard-tier`: identify fix commits (delta diff identification from Smart Re-Review Step A), scope the reviewers to the delta diff. If >4 files changed → fall back to full standard-tier. Append `(standard-tier re-review: fix-commits delta)`.
+For standalone `--re-review` with `--standard-tier`: identify fix commits (delta diff identification from Smart Re-Review Step A), scope the reviewers to the delta diff. If >4 files changed → fall back to full standard-tier. Append `(standard-tier re-review: fix-commits delta)`.
 
 ## Smart Re-Review (`--re-review`)
 
-Targeted review on fix commits only. Reviewer **A**'s history half is static — prior history and prior PR comments won't have changed — but A still re-runs its guidance half on the delta.
+Delta inspection is only for standalone `--re-review` runs. Nested Gate Loop
+reviews always follow Gate Loop Step 2, including fixes touching four or fewer
+files. Review the full `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and set
+`SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` only on completion.
+
+For standalone inspection, target the fix commits. Reviewer **A**'s history half is static — prior history and prior PR comments won't have changed — but A still re-runs its guidance half on the delta.
 
 **Step A — Identify fix commits:** Sub-agent finds commits pushed after the most recent "### Code review" bot comment. Returns fix commit SHAs + distinct file count + combined delta diff.
 
-**Step B — Scope check:** If >4 files changed → fall back to full review.
+**Step B — Scope check:** If more than four files changed, fall back to full review.
+With four or fewer changed files, a standalone delta review can report blockers
+but cannot set `LANDED=1`, return `clean` or `proportional-capped`, authorize repairs, or record a clean verdict.
 
 **Step C — CLAUDE.md paths:** Same as Step 2.
 
 **Step D — Targeted review:** Launch **A** and **B** (2 reviewers) on the delta diff only. B runs both bug-scan passes in order on the delta plus its security section. A near-duplicate "code comments subset" dispatch is no longer needed — the comments lens lives inside A.
 
-**Step E — Continue from Step 5:** Scoring, filter (skip fixer loop — `--re-review` disables it), re-check, comment, logging, then record the verdict (Step 10). Append `(re-review: fix-commits delta)` to comment header.
+**Step E — Continue from Step 5:** Score, filter and reconcile under Step 6. Skip repair dispatch, re-check,
+comment, log and record only an eligible verdict (Step 10). To clear the gate, review
+the full diff at `$REVIEWED_HEAD` afresh and set `SCAN_SCOPE=full-diff` and
+`SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"` after `## Initialize` as described in Step 6.
+Append `(re-review: fix-commits delta)` to the comment header for delta reviews.
 
 ## False Positives to Ignore
 

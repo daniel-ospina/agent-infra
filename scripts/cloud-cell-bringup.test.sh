@@ -156,7 +156,7 @@ printf '#!/bin/sh\nmkdir -p node_modules\necho x > node_modules/.package-lock.js
 # delegate: everything else keeps the fake answers the rest of this suite is written against, so no
 # other case changes behaviour. Delegating by VERB (not by case) is deliberate: a fixture that switched
 # git off wholesale would make check_repo/check_gh answer differently and redden unrelated arms.
-printf '#!/bin/sh\ncase "$1" in --version) echo "git version 2.39.0";; *)\n  if [ -n "${GIT_STUB_REAL:-}" ]; then\n    case "$*" in *" rev-parse --git-dir"*|*" rev-parse --git-common-dir"*|*" worktree list"*|*" worktree add"*|*" worktree remove"*|*" rev-parse --verify"*|*" config --local --get remote.origin.url"*) exec /usr/bin/git "$@" ;; esac\n  fi\n  echo abc1234;; esac\n' > "$STUB/git"
+printf '#!/bin/sh\ncase "$1" in --version) echo "git version 2.39.0";; *)\n  if [ -n "${GIT_STUB_REAL:-}" ]; then\n    case "$2" in "$CELL_HOME/harness"/*) exec /usr/bin/git "$@" ;; esac\n    case "$*" in *" rev-parse --git-dir"*|*" rev-parse --git-common-dir"*|*" worktree list"*|*" worktree add"*|*" worktree remove"*|*" rev-parse --verify"*|*" config --local --get remote.origin.url"*) exec /usr/bin/git "$@" ;; esac\n  fi\n  echo abc1234;; esac\n' > "$STUB/git"
 # The probe stub also has to be able to reproduce the MEASURED #2100 shape: a layer that emits banner
 # lines and NEVER reaches the model, so the output carries no answer at all. It only answers when the
 # probe asks for a provider with extensions DISABLED (`--no-extensions`). That is what makes the
@@ -407,6 +407,7 @@ git -C "$INFRA" config user.name test
 git -C "$INFRA" config commit.gpgsign false
 printf '#!/bin/bash\n: controller\n' > "$INFRA/scripts/orchestrator-harness/orch-loop.sh"
 chmod +x "$INFRA/scripts/orchestrator-harness/orch-loop.sh"
+cp "$HERE/cloud-cell-supervisor.sh" "$INFRA/scripts/cloud-cell-supervisor.sh"
 git -C "$INFRA" add -A
 git -C "$INFRA" commit -q -m "fixture harness"
 git -C "$INFRA" branch -M main
@@ -525,6 +526,10 @@ PI_STUB_LOG="$PI_CALLS" br ok normal --check
   || bad "a healthy run made $(grep -c . "$PI_CALLS") model calls, expected 2 (isolated provider verdict + one layer-loaded turn, no retry on success)"
 [ "$BR_RC" -eq 0 ] && ok "bring-up still exits 0 on a clean run" \
                    || bad "clean run FAILED (rc=$BR_RC): $BR_OUT"
+grep -qxF "ExecStart=/bin/bash $T/home/.eldato-orchestrator.service.pin-exec.sh start" \
+  "$T/systemd-units/eldato-orchestrator.service" \
+  && ok "bring-up installs the pin-following controller entrypoint" \
+  || bad "bring-up failed to install a pin-following controller entrypoint"
 case "$BR_OUT" in
   *"the extension layer answers a lane-shaped turn"*) ok "the layer-loaded turn is measured and reported (the detector is live on a healthy box)" ;;
   *) bad "a clean run never reports the layer-loaded turn — the layer detector is inert: $BR_OUT" ;;

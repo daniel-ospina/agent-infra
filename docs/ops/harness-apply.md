@@ -604,6 +604,17 @@ launchd-spawned `bash`/`git` cannot read a repo under `~/Documents`, so a `bash`
 fail closed every ten minutes while `launchctl list` showed it healthy. No usable
 interpreter is a refusal at install time.
 
+For a Mac checkout outside protected folders, set `HARNESS_APPLY_REPO` to its absolute
+path when running `scripts/install-harness-apply-timer.sh --install`. The installer
+records the checkout in the plist. Run the install from a terminal with access to the
+checkout and use the installer's `--status` after the first pass.
+
+If the pass records `rc=24 action=farm-drift`, follow the remedy in the status and
+inspect the named rows. On the Mac in #5013, the launcher reached the guard and found
+up to 41 stale or unsourced farm entries. Reconcile the farm using the documented
+`pi-bootstrap/setup.sh` remedy from a pin-consistent checkout, then verify a fresh
+pass grades it clean. A readable checkout alone cannot clear a farm-drift refusal.
+
 ## Declared limits
 
 ⛔ **An agent cannot execute the pass from a dirty checkout, by design.**
@@ -616,14 +627,54 @@ installer calls the pass through its own resolved path (so
 checkout can use the documented hatch. The same interaction is recorded for
 `scripts/pi-cache-reap.test.sh` in `docs/ops/disk-reaper.md`.
 
+## Converging the executing surfaces on a pin cell (#5146)
+
+A pin advance is `--pin-only`, so it moves the tree the box is pinned TO and deliberately
+leaves what the box was ALREADY EXECUTING alone. On pi-cell-4 (2026-12-30/31) that left
+$O, the script/extension farm, the governed checkout (`$AGENT_INFRA_PATH`) and the
+superseded pin worktrees on old commits while the pin named `origin/main`, so the farm
+predicate reddened with `rc=24 action=farm-drift` on every tick and its printed remedy
+("re-run the farm from a pin-consistent checkout") had no owner — the only checkout on
+the box WAS the stale one.
+
+In **pin mode**, from a complete pin tree (Linux, `pi-bootstrap/cell-install.sh` and
+`scripts/cloud-cell-supervisor.sh` present), the pass now converges those surfaces from
+the **pin tree itself** before the farm grade, using the existing verbs:
+
+- **farm/scripts + extensions/shared + skills/config** — the pin tree's
+  `pi-bootstrap/cell-install.sh --verify` (read-back; no writes when it matches), then
+  `--install` only when it differs. `INFRA_ROOT` is the pin tree, never the stale
+  checkout; config is merged and local extras/secrets survive as the installer already
+  guarantees.
+- **governed checkout (`$AGENT_INFRA_PATH`)** — dirty tracked work is preserved BY NAME
+  (`preserve_dirty`), then `git merge --ff-only $REF_SHA`. An untracked path colliding
+  with an incoming file is a named refusal (nothing deleted); ahead/diverged were already
+  refused by the pass predicates.
+- **`$O`** — seeded by the pin tree's `cloud-cell-supervisor.sh apply` only when the
+  provenance checker proves no uncommitted edit would be overwritten, and only when no
+  controller is RUNNING (the supervisor's own guard refuses; the seed is then DEFERRED to
+  the next `start`, never forced). `seed_and_stamp` now mirrors the whole declared depth-1
+  shipped surface (`*.sh`, `*.py`, `*.mjs`, `gh-app-token`), removes retired members, and
+  refreshes BOTH `.harness-provenance` and the legacy `.agent-infra-stamp.json` so the
+  preferred record cannot keep naming an old commit.
+- **superseded pin trees** — the pin tree's `cloud-cell-supervisor.sh prune --pins-only`
+  reclaims historical pin worktrees (held pins always PRESERVED) so `check-deployed-drift
+  --surface` grades the one live pin instead of every commit main ever had.
+
+A tick where the pin was already current but any of these moved records
+`action=converged` and exits **10** (a green code the unit accepts); a failure to converge
+is a named red, `action=converge-failed` (exit 23), with a `remedy=`. The bootstrap for a
+cell whose farm copy predates this pass is one command from a pin-consistent tree:
+`CELL_HOME=/home/cmux bash /home/cmux/harness/<sha12>/scripts/harness-apply-pass.sh`
+(the scheduled pass materialises `<sha12>` on its next tick after the fix merges).
+
 ## What this does not do
 
-- **It does not change `apply`.** If `apply` has a defect, that is a separate issue, not a
-  silent fix here.
 - **It does not restart a controller or a lane.** The advance is pin-per-commit; the
   restart is the next launch's business (`restart-pending` is reported by `harness-up`).
-- **It is not a second seeder, stamper or drift detector** — `seed_and_stamp`,
-  `harness-refresh.sh` and `check-deployed-drift.sh` keep their jobs.
+- **It is not a second stamper or drift detector** — `seed_and_stamp`,
+  `harness-refresh.sh` and `check-deployed-drift.sh` keep their jobs; the convergence leg
+  calls those verbs rather than re-implementing them.
 
 ## Tests
 
@@ -656,6 +707,7 @@ checkout can use the documented hatch. The same interaction is recorded for
 | T16 | the pass runs from **the unit's own environment** (`env -i` with only `HARNESS_APPLY_REPO`/`_REF`/`_MODE`/`_STATE_DIR`), asserted on the record's `ref=` — the rendered unit exported names the pass did not read, so every scheduled tick exited 23 while `list-timers` showed it scheduled |
 | T17 | the dirty set survives an **executable bit**, a **path with a space**, **three `git mv` renames** (one rename passes even when the destination set is read through a command substitution, which drops NULs) and a **plain `mv`** (which git reports as a deletion + an untracked file, not as a rename), and the checkout is **clean** afterwards; a later upstream commit to a renamed path still merges |
 | T18 | **DIVERGED** → 22; a sync verb that exits 0 **without moving the checkout** → 25 (never `advanced`); and the **pin-mode no-op** — a converged pin with a lagging checkout calls the materialiser not at all |
+| T5146 | pin-mode **surface convergence**: farm/extensions installed from the PIN TREE (`INFRA_ROOT` = pin tree, never the stale checkout), governed checkout fast-forwarded after preserving dirty work, `$O` seeded and its provenance refreshed, superseded pin reclaimed; second tick is a no-op (`--install` runs once); an untracked collision and a failed installer are named `converge-failed` reds; a `$O` hand edit and a live controller are never clobbered (seed refused/deferred) |
 | T19 | the pass runs through the **launchd TCC launcher** (`bash -s`, no `BASH_SOURCE`) with **nothing on stderr** — it used to print "BASH_SOURCE[0]: unbound variable" every tick on the Mac |
 | T20 | an **unpreservable** dirty tree is REFUSED (20) and nothing moves — the other half of the DIRTY pair, which had no fixture |
 | T23 | a **converged** box needs no materialiser and no sync verb: it is a GREEN no-op (the existence check used to run before the "anything to do?" decision, reddening healthy boxes), while the same box BEHIND without one is a named failure (the control) |

@@ -221,7 +221,7 @@ case "\${1:-}" in
     # a fixture reason. The double therefore starts ONE long-lived sleep per state dir and records its pid:
     # a process that is alive across REPEATED installs (the idempotency arms install twice, and a pid tied to
     # the invoking installer would be gone by the second run — a false RED on the very re-install those arms
-    # test). The suite's cleanup kills it by pid, and only while its command is still `sleep` (see cleanup).
+    # test). The suite's cleanup kills it by pid, and only while its command is still sleep (see cleanup).
     if [ ! -f "\$S/mainpid" ]; then
       sleep 900 >/dev/null 2>&1 &
       printf '%s\n' "\$!" > "\$S/mainpid"
@@ -232,7 +232,7 @@ case "\${1:-}" in
     # start that stays up doing nothing (the arm that must be refused), and SC_PROOF=stale models a
     # heartbeat left behind by a controller that died BEFORE this start (the arm the binding exists for).
     # ⛔ SC_PROOF_DIR MOVES WHERE THE HEARTBEAT LANDS (review P1 round 9, #2402): the real supervisor sources
-    # keys.env, so an `O=` line puts the controller's heartbeat in the RESOLVED state dir, not in the
+    # keys.env, so an O= line puts the controller's heartbeat in the RESOLVED state dir, not in the
     # installer's \$O. Unset keeps every pre-existing arm writing to \$O, exactly as before.
     _pdir="\$(dirname "\$S")/o"; [ -z "\${SC_PROOF_DIR:-}" ] || _pdir="\$SC_PROOF_DIR"
     case "\${SC_PROOF:-heartbeat}" in
@@ -3076,8 +3076,17 @@ if [ -d "$PG_CLONE/.git" ]; then
         cp "$SUP" "$PG/home/pins/$PG_HSHA/scripts/cloud-cell-supervisor.sh"
         PG_H2_RC=0
         PG_H2_OUT="$(EXTRA_ENV="HARNESS_PIN_DIR=$PG/home/pins ORCH_SUPERVISOR=$PG/home/pins/$PG_HSHA/scripts/cloud-cell-supervisor.sh" inst pg --install 2>&1)" || PG_H2_RC=$?
-        [ "$PG_H2_RC" -eq 0 ] && ok '§P7: control — a REAL pin tree (<pin dir>/<sha>) under the exported root is still ADMITTED' \
-                             || bad "§P7: refused a legitimate pin tree under HARNESS_PIN_DIR — a false block on the cells' shape: $PG_H2_OUT"
+        if [ "$PG_H2_RC" -ne 0 ] && [[ "$PG_H2_OUT" == *'without a matching record'* ]]; then
+          ok '§P7: a versioned snapshot requires a record before it can supervise the service'
+        else
+          bad "§P7: a snapshot without a record did not get the pin-specific refusal: $PG_H2_OUT"
+        fi
+        printf '%s\n' "$PG/home/pins/$PG_HSHA/scripts/orchestrator-harness" > "$PG/home/.harness-path"
+        PG_H2_RC=0
+        PG_H2_OUT="$(EXTRA_ENV="HARNESS_PIN_DIR=$PG/home/pins ORCH_SUPERVISOR=$PG/home/pins/$PG_HSHA/scripts/cloud-cell-supervisor.sh" inst pg --install 2>&1)" || PG_H2_RC=$?
+        [ "$PG_H2_RC" -eq 0 ] && ok '§P7: a versioned pin installs once its record is published' \
+                             || bad "§P7: refused the recorded pin: $PG_H2_OUT"
+        rm -f "$PG/home/.harness-path"
       else
         bad '§P7: the fixture could not create the <pin dir>/<sha> tree, so the pin-shape control did NOT run'
       fi
@@ -3160,10 +3169,10 @@ if [ -d "$PG_CLONE/.git" ]; then
         printf '%s\n' "$PG_F_TREE/scripts/orchestrator-harness" > "$PG/home/.harness-path"
         PG_L4_RC=0
         PG_L4_OUT="$(EXTRA_ENV="ORCH_SUPERVISOR=$PG_F_TREE/scripts/cloud-cell-supervisor.sh" inst pg --install 2>&1)" || PG_L4_RC=$?
+        grep -qxF "ExecStart=/bin/bash $PG/home/.eldato-orchestrator.service.pin-exec.sh start" "$PG/units/eldato-orchestrator.service" 2>/dev/null \
+          && ok '§P7: a caller-declared pin record is still admitted through the launcher' \
+          || bad "§P7: the documented record residual changed (rc=$PG_L4_RC): $PG_L4_OUT"
         rm -f "$PG/home/.harness-path"
-        grep -qxF "ExecStart=/bin/bash $PG_F_TREE/scripts/cloud-cell-supervisor.sh start" "$PG/units/eldato-orchestrator.service" 2>/dev/null \
-          && ok '§P7: RESIDUAL (documented): a pin RECORD naming a scratch IS admitted — the record is box state, not a credential' \
-          || bad "§P7: the documented record residual changed — a record naming a scratch no longer admits it (rc=$PG_L4_RC): $PG_L4_OUT"
         rm -f "$PG/units/eldato-orchestrator.service"
       else
         bad '§P7: the fixture could not create the hex-named scratch, so the name/declaration arms did NOT run'
@@ -3626,7 +3635,7 @@ if [ -n "$PIN_SHA" ] && git -C "$PIN_REPO" worktree add --detach "$PIN_DIR" "$PI
   PIN_RC=0; PIN_OUT="$(EXTRA_ENV="ORCH_SUPERVISOR=$PIN_SUP/cloud-cell-supervisor.sh" inst pin --install 2>&1)" || PIN_RC=$?
   [ "$PIN_RC" -eq 0 ] && ok '§P4: the DETACHED pin worktree the bring-up really creates installs (a cell home under /tmp is a DECLARED root)' \
                       || bad "§P4: refused the cell-3 shape — this guard would block every cell bring-up: $PIN_OUT"
-  grep -qxF "ExecStart=/bin/bash $PIN_SUP/cloud-cell-supervisor.sh start" "$PIN/units/eldato-orchestrator.service" 2>/dev/null \
+  grep -qxF "ExecStart=/bin/bash $PIN/home/.eldato-orchestrator.service.pin-exec.sh start" "$PIN/units/eldato-orchestrator.service" 2>/dev/null \
     && ok '§P4: and the unit names the pin, which is what cell-3 already runs' \
     || bad '§P4: the installed unit does not name the pin path'
   # ⛔ THE CONTROL THAT MAKES §P4 ABOUT THE BRANCH, NOT ABOUT WORKTREES: the SAME location, the same git
@@ -3737,10 +3746,42 @@ if [ -n "$PREFC_SHA" ] && git -C "$PREFC_REPO" worktree add --detach "$PREFC_DIR
   PREFC_OUT="$(EXTRA_ENV="ORCH_SUPERVISOR_PREFER=$SCRATCH_P/cloud-cell-supervisor.sh" inst prefc --install 2>&1)" || PREFC_RC=$?
   if [ "$PREFC_RC" -ne 0 ]; then
     bad "§P5: with the preference skipped and no farm, the HARNESS PIN did not rescue the install — the bring-up dies on a cell that has a durable supervisor: $PREFC_OUT"
-  elif grep -qxF "ExecStart=/bin/bash $PREFC_DIR/scripts/cloud-cell-supervisor.sh start" "$PREFC/units/eldato-orchestrator.service" 2>/dev/null; then
+  elif grep -qxF "ExecStart=/bin/bash $PREFC/home/.eldato-orchestrator.service.pin-exec.sh start" "$PREFC/units/eldato-orchestrator.service" 2>/dev/null; then
     ok '§P5: with the preference skipped and no farm, the unit falls through to the HARNESS PIN — the durable supervisor the box actually has'
   else
     bad "§P5: the unit did not name the harness pin — got: $(grep -h '^ExecStart=' "$PREFC/units/eldato-orchestrator.service" 2>/dev/null)"
+  fi
+  # Exercise the installed command after real pruning, with a distinguishable new supervisor.
+  PREFC_EXEC="$PREFC/home/.eldato-orchestrator.service.pin-exec.sh"
+  if git -C "$PREFC_REPO" -c user.email=fixture@example.invalid -c user.name=fixture commit --allow-empty -qm rotation \
+     && PREFC_NEXT="$(git -C "$PREFC_REPO" rev-parse HEAD)" \
+     && PREFC_NEXT_DIR="$PREFC/home/harness/$PREFC_NEXT" \
+     && git -C "$PREFC_REPO" worktree add -q --detach "$PREFC_NEXT_DIR" "$PREFC_NEXT" \
+     && mkdir -p "$PREFC_NEXT_DIR/scripts/orchestrator-harness"; then
+    printf 'printf "next supervisor: %%s\\n" "$1"\n' > "$PREFC_NEXT_DIR/scripts/cloud-cell-supervisor.sh"
+    printf '%s\n' "$PREFC_NEXT_DIR/scripts/orchestrator-harness" > "$PREFC/home/.harness-path"
+    mkdir -p "$PREFC/neutral-proc/1/fd"
+    ln -s "$PREFC/home" "$PREFC/neutral-proc/1/cwd"
+    PREFC_PRUNE="$(SUP_EXTRA_ENV="HARNESS_REPO=$PREFC_REPO PIN_PROC_ROOT=$PREFC/neutral-proc" sup prefc prune --caches 2>&1)"
+    [ ! -e "$PREFC_DIR" ] && ok '§P5: prune removed the previous pin' \
+      || bad "§P5: prune fixture did not remove the previous pin: $PREFC_PRUNE"
+    PREFC_LAUNCH=(env -u HARNESS_PIN_DIR HOME="$PREFC/home" CELL_HOME="$PREFC/home" ENV_FILE="$PREFC/home/keys.env")
+    [ "$(bnd "${PREFC_LAUNCH[@]}" bash "$PREFC_EXEC" start 2>/dev/null)" = 'next supervisor: start' ] \
+      && ok '§P5: installed entrypoint starts the current supervisor after rotation and prune' \
+      || bad '§P5: installed entrypoint could not start the new supervisor'
+    rm -f "$PREFC/home/.harness-path"
+    PREFC_START_RC=0
+    bnd "${PREFC_LAUNCH[@]}" bash "$PREFC_EXEC" start >"$PREFC/launcher.log" 2>&1 || PREFC_START_RC=$?
+    [ "$PREFC_START_RC" -eq 127 ] && grep -qF "controller pin: cannot read record $PREFC/home/.harness-path" "$PREFC/launcher.log" \
+      && ok '§P5: the launcher reports the missing record and exits 127' \
+      || bad "§P5: missing record returned $PREFC_START_RC"
+    printf '%s\n' "$PREFC_NEXT_DIR/scripts/orchestrator-harness" > "$PREFC/home/pin-override"
+    printf 'HARNESS_PIN_FILE=%q\n' "$PREFC/home/pin-override" > "$PREFC/home/keys.env"
+    [ "$(bnd "${PREFC_LAUNCH[@]}" bash "$PREFC_EXEC" start 2>/dev/null)" = 'next supervisor: start' ] \
+      && ok '§P5: launcher honors the keys.env pin record override' \
+      || bad '§P5: launcher ignored the keys.env pin record'
+  else
+    bad '§P5: could not create the replacement pin'
   fi
   case "$PREFC_OUT" in
     *'NOT rendering ExecStart from'*) ok '§P5: and the skipped preference is still named loudly' ;;
@@ -3810,7 +3851,7 @@ if mkdir -p "$PREFB_PIN_REPO/scripts" \
   PREFB_PIN_OUT="$(prefb_install)" || PREFB_PIN_RC=$?
   if [ "$PREFB_PIN_RC" -ne 0 ]; then
     bad "§P5: control — a FIXTURE pin in this env was still refused, so the arm above proves nothing about the pin seam: $PREFB_PIN_OUT"
-  elif grep -qxF "ExecStart=/bin/bash $PREFB/home/harness-fixture/$PREFB_PIN_SHA/scripts/cloud-cell-supervisor.sh start" "$PREFB/units/eldato-orchestrator.service" 2>/dev/null; then
+  elif grep -qxF "ExecStart=/bin/bash $PREFB/home/.eldato-orchestrator.service.pin-exec.sh start" "$PREFB/units/eldato-orchestrator.service" 2>/dev/null; then
     ok '§P5: control — the same env ADMITS a FIXTURE pin and names it (so the refusal above is "no pin", not a dead seam)'
   else
     bad "§P5: control — the fixture pin was not named in ExecStart: $(grep -h '^ExecStart=' "$PREFB/units/eldato-orchestrator.service" 2>/dev/null)"
@@ -3990,7 +4031,7 @@ chmod +x "$VB/bin/systemctl"
 VB_RC=0; CONTROLLER_PROOF_TIMEOUT=6 inst vb --install > "$T/vb.out" 2>&1 || VB_RC=$?
 [ "$VB_RC" -ne 0 ] \
   && ok '§V-2: install REFUSES when the manager cannot be read at the end of the proof wait' \
-  || bad "§V-2: exited 0 over an UNREADABLE manager read — the `|| true` fold is back, and the report printed a pid it read before the poll: $(cat "$T/vb.out")"
+  || bad "§V-2: exited 0 over an UNREADABLE manager read — the fallback to success is back, and the report printed a pid it read before the poll: $(cat "$T/vb.out")"
 case "$(cat "$T/vb.out")" in
   *'at the end of the proof wait'*) ok '§V-2: and the refusal is the POST-POLL one (not the pre-start cannot-read gate)' ;;
   *) bad "§V-2: did not refuse at the post-poll gate — the arm is aiming at the wrong read: $(cat "$T/vb.out")" ;;

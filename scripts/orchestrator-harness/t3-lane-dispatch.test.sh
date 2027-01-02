@@ -511,11 +511,23 @@ ck "T25 --claim-key + --fallback-headless is refused rc=2 usage (rc=$fb_claim_rc
   "$([ "$fb_claim_rc" -eq 2 ] && [ "$(jsonf refused "$fb_claim")" = "usage" ] && echo 0 || echo 1)"
 
 # ── T26-T29: codex auth probe & T3_LANE_PROVIDER / T3_LANE_MODEL defaults (#5009) ──────────
+unset CODEX_RATE_LIMIT_LATCH_PATH CELL_HOME
 cat > "$BIN/codex" <<'PY'
 #!/usr/bin/env python3
-import os, sys
+import json, os, sys
+if sys.argv[1:] == ["app-server", "--stdio"] and "CX_PCT" in os.environ:
+    input()
+    print('{"id":1,"result":{}}', flush=True)
+    input()
+    input()
+    window = {"usedPercent": int(os.environ["CX_PCT"]), "resetsAt": 4102444800}
+    print(json.dumps({"id": 2, "result": {"rateLimits": {"secondary": window, "planType": "pro"}}}))
+    raise SystemExit(0)
 if sys.argv[1:] == ["login", "status"]:
     mode = os.environ.get("CODEX_STUB_AUTH", "logged_out")
+    if mode == "stored_key":
+        print("API key configured - fixture", file=sys.stderr)
+        raise SystemExit(0)
     if mode == "logged_in":
         print("Logged in using ChatGPT")
         raise SystemExit(0)
@@ -549,6 +561,48 @@ c2_out="$(env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STU
 ck "T27 probe admits logged-in codex (rc=$c2_rc)" \
   "$([ "$c2_rc" -eq 0 ] && [ "$(jsonf eligible "$c2_out")" = "true" ] && \
      [ "$(jsonf provider_auth_ok "$c2_out")" = "true" ] && echo 0 || echo 1)"
+
+quota_probe() {
+  env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" \
+    T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" "$@" \
+    bash "${quota_launcher:-$SUT}" --probe --provider codex --json
+}
+limited="$(quota_probe CX_PCT=100)"; limited_rc=$?
+ck "T27a authenticated but exhausted" \
+  "$([ "$limited_rc" -eq 78 ] && [ "$(jsonf eligible "$limited")" = false ] &&
+     [ "$(jsonf provider_auth_ok "$limited")" = true ] && [ "$(jsonf provider_quota_ok "$limited")" = false ] &&
+     [ "$(jsonf codex_used_pct "$limited")" = 100 ] && [ "$(jsonf codex_plan_type "$limited")" = pro ] &&
+     [ "$(jsonf codex_resets_at "$limited")" = 4102444800 ] && grep -q codex-rate-limited <<<"$limited" && echo 0 || echo 1)"
+unknown="$(quota_probe)"; unknown_rc=$?
+ck "T27b stub failure after exhaustion is unknown and fails open" \
+  "$([ "$unknown_rc" -eq 0 ] && grep -Eq '"provider_quota_ok": *null' <<<"$unknown" && echo 0 || echo 1)"
+healthy="$(quota_probe CX_PCT=25)"; healthy_rc=$?
+ck "T27c healthy OAuth recovers" \
+  "$([ "$healthy_rc" -eq 0 ] && [ "$(jsonf provider_quota_ok "$healthy")" = true ] &&
+     [ "$(jsonf codex_used_pct "$healthy")" = 25 ] && echo 0 || echo 1)"
+keyed="$(quota_probe CX_PCT=100 CODEX_API_KEY=test)"; keyed_rc=$?
+ck "T27d keyed probe skips OAuth quota" \
+  "$([ "$keyed_rc" -eq 0 ] && grep -Eq '"provider_quota_ok": *null' <<<"$keyed" && echo 0 || echo 1)"
+stored="$(quota_probe CX_PCT=100 CODEX_STUB_AUTH=stored_key)"; stored_rc=$?
+ck "T27 stored API key skips OAuth quota" \
+  "$([ "$stored_rc" -eq 0 ] && grep -Eq '"provider_quota_ok": *null' <<<"$stored" && echo 0 || echo 1)"
+mkdir -p "$H_CODEX/.pi/agent/scripts/fleet"
+quota_launcher="$H_CODEX/.pi/agent/scripts/t3-lane-dispatch.sh"
+cp "$SUT" "$quota_launcher"
+missing="$(quota_probe CX_PCT=100)"; missing_rc=$?
+ck "T27e missing farm helper leaves eligibility unchanged" \
+  "$([ "$missing_rc" -eq 0 ] && grep -Eq '"provider_quota_ok": *null' <<<"$missing" && echo 0 || echo 1)"
+cp "$ROOT/tools/fleet/codex_rate_limit.py" "$H_CODEX/.pi/agent/scripts/fleet/"
+farmed="$(quota_probe CX_PCT=100)"; farmed_rc=$?
+ck "T27f farm-only helper detects exhaustion" \
+  "$([ "$farmed_rc" -eq 78 ] && [ "$(jsonf provider_quota_ok "$farmed")" = false ] && echo 0 || echo 1)"
+mkdir -p "$TMP/login"
+split="$(quota_probe CELL_HOME="$H_CODEX" HOME="$TMP/login" CX_PCT=100)"; split_rc=$?
+ck "T27g split-home helper detects exhaustion (rc=$split_rc)" \
+  "$([ "$split_rc" -eq 78 ] && [ "$(jsonf eligible "$split")" = false ] &&
+     [ "$(jsonf provider_quota_ok "$split")" = false ] &&
+     [ -s "$TMP/login/.pi/agent/state/codex-rate-limit-latch.json" ] && echo 0 || echo 1)"
+unset quota_launcher
 
 # T28: missing codex binary refuses probe with rc=78, eligible=false, provider_auth_ok=false
 c3_out="$(env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" \

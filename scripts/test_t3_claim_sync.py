@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -85,6 +86,8 @@ def _base_env(host, state_dir):
         env.pop(k, None)
     env["CLAIM_OWNER_HOST"] = host
     env["CLAIM_STATE_DIR"] = str(state_dir)
+    # Keep hermetic tests independent of any ambient ~/.t3 projection DB.
+    env["T3_CLAIM_STATE_DB"] = ""
     return env
 
 
@@ -119,12 +122,14 @@ def _write_fake_t3(tmp_path):
     script = tmp_path / "fake-t3"
     script.write_text(
         "#!%s\n"
-        "import json, os, sys\n"
+        "import json, os, sys, time\n"
         "fx = json.load(open(os.environ['FAKE_T3_FIXTURE']))\n"
         "args = sys.argv[1:]\n"
         "if args[:3] == ['thread', 'list', '--json']:\n"
         "    if os.getcwd() != os.environ.get('FAKE_T3_PROJECT'):\n"
         "        sys.stderr.write(\"No T3 Code project matches '.'. Pass a project id or a path inside a project.\\n\"); sys.exit(1)\n"
+        "    d = float(fx.get('list_delay', 0) or 0)\n"
+        "    if d: time.sleep(d)\n"
         "    rc = int(fx.get('list_rc', 0))\n"
         "    if rc:\n"
         "        sys.stderr.write(fx.get('list_err', 'list failed') + '\\n'); sys.exit(rc)\n"
@@ -136,6 +141,11 @@ def _write_fake_t3(tmp_path):
         "if len(args) >= 4 and args[:2] == ['thread', 'show'] and args[3] == '--json':\n"
         "    if os.getcwd() != os.environ.get('FAKE_T3_PROJECT'):\n"
         "        sys.stderr.write(\"No T3 Code project matches '.'. Pass a project id or a path inside a project.\\n\"); sys.exit(1)\n"
+        "    log = os.environ.get('FAKE_T3_LOG')\n"
+        "    if log:\n"
+        "        with open(log, 'a') as fh: fh.write('start %%s %%.6f %%s\\n' %% (args[2], time.time(), ' '.join(args)))\n"
+        "    d = float((fx.get('show_delays') or {}).get(args[2], fx.get('show_delay', 0)) or 0)\n"
+        "    if d: time.sleep(d)\n"
         "    rc = int(fx.get('show_rc', 0))\n"
         "    if rc:\n"
         "        sys.stderr.write(fx.get('show_err', 'show failed') + '\\n'); sys.exit(rc)\n"
@@ -146,6 +156,8 @@ def _write_fake_t3(tmp_path):
         "    if 'show_top_error' in fx: payload['error'] = fx['show_top_error']\n"
         "    print(json.dumps(payload))\n"
         "    if fx.get('show_trailing'): print(fx['show_trailing'])\n"
+        "    if log:\n"
+        "        with open(log, 'a') as fh: fh.write('end %%s %%.6f\\n' %% (args[2], time.time()))\n"
         "    sys.exit(0)\n"
         "sys.exit(2)\n" % sys.executable
     )
@@ -163,12 +175,15 @@ def _fixture(tmp_path, t3_bin, list_rows, show_rows=None, **extra):
     return fx_path
 
 
-def _sync(box, state, t3_bin, fixture, host="boxa", ttl=60, claims_sh=CLAIMS_SH):
+def _sync(box, state, t3_bin, fixture, host="boxa", ttl=60, claims_sh=CLAIMS_SH,
+          extra_env=None):
     env = _base_env(host, Path(str(state) + ".claims-state"))
     env["CLAIM_REPO"] = str(box)
     env["FAKE_T3_FIXTURE"] = str(fixture)
     env["FAKE_T3_PROJECT"] = str(box)
     env["O"] = str(Path(state).parent)
+    if extra_env:
+        env.update(extra_env)
     p = subprocess.run(
         [sys.executable, str(SYNC_PY), "--repo", str(box), "--state", str(state),
          "--t3-bin", str(t3_bin), "--ttl", str(ttl), "--claims-sh", str(claims_sh),
@@ -965,3 +980,343 @@ def test_blocking_concurrent_tick_skips_without_writes(tmp_path):
     assert out.get("busy") is True, out
     assert out["skipped"] == [{"reason": "sync-in-progress"}], out
     assert _refs(origin) == {}
+
+
+def test_5125_list_timeout_bounded_and_retried_once(tmp_path):
+    sync = _load_sync()
+    counter = tmp_path / "slow-count"
+    script = tmp_path / "slow-t3"
+    script.write_text(
+        "#!%s\nimport sys, time\n"
+        "p = %r\n"
+        "try:\n    n = int(open(p).read())\nexcept Exception:\n    n = 0\n"
+        "open(p, 'w').write(str(n + 1))\n"
+        "time.sleep(5)\n" % (sys.executable, str(counter))
+    )
+    script.chmod(0o755)
+    start = time.monotonic()
+    rows, err = sync.read_t3_list(str(script), str(tmp_path), timeout=0.15,
+                                  attempts=2, deadline=time.monotonic() + 5)
+    elapsed = time.monotonic() - start
+    assert rows is None and "timed out" in err, err
+    assert counter.read_text() == "2", counter.read_text()
+    assert elapsed < 2.0, elapsed
+
+    # A shared deadline stops retrying once the budget is gone.
+    counter.write_text("0")
+    start = time.monotonic()
+    rows2, err2 = sync.read_t3_list(str(script), str(tmp_path), timeout=5.0,
+                                    attempts=2, deadline=time.monotonic() + 0.2)
+    elapsed2 = time.monotonic() - start
+    assert rows2 is None and ("timed out" in err2 or "budget exhausted" in err2), err2
+    assert int(counter.read_text()) == 1, counter.read_text()
+    assert elapsed2 < 1.5, elapsed2
+
+
+def test_5125_list_transient_failure_recovers_within_attempts(tmp_path):
+    sync = _load_sync()
+    counter = tmp_path / "flaky-count"
+    script = tmp_path / "flaky-t3"
+    script.write_text(
+        "#!%s\nimport json, os, sys\n"
+        "p = %r\n"
+        "try:\n    n = int(open(p).read())\nexcept Exception:\n    n = 0\n"
+        "open(p, 'w').write(str(n + 1))\n"
+        "if n == 0:\n    sys.stderr.write('daemon busy\\n'); sys.exit(2)\n"
+        "print(json.dumps([{'threadId': 'mcp:retry-ok', 'settled': False}]))\n"
+        % (sys.executable, str(counter))
+    )
+    script.chmod(0o755)
+    rows, err = sync.read_t3_list(str(script), str(tmp_path), timeout=2.0, attempts=2)
+    assert err == "" and rows and rows[0]["threadId"] == "mcp:retry-ok"
+    assert counter.read_text() == "2"
+    # Exhausting the single allowed attempt stays fail-closed.
+    counter.write_text("0")
+    rows1, err1 = sync.read_t3_list(str(script), str(tmp_path), timeout=2.0, attempts=1)
+    assert rows1 is None and "rc=2" in err1, err1
+
+
+def test_5125_show_messages_zero_bounded_concurrency_and_active_first(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    active = [
+        {"threadId": "mcp:active-1", "settled": False, "title": "#4995"},
+        {"threadId": "mcp:active-2", "settled": False, "title": "#4996"},
+    ]
+    settled = [
+        {"threadId": "mcp:settled-1", "settled": True, "title": "#1001"},
+        {"threadId": "mcp:settled-2", "settled": True, "title": "#1002"},
+    ]
+    show = {
+        "mcp:active-1": {"threadId": "mcp:active-1", "settled": False, "archived": False,
+                         "branch": "fix/4995", "worktreePath": str(boxa)},
+        "mcp:active-2": {"threadId": "mcp:active-2", "settled": False, "archived": False,
+                         "branch": "fix/4996", "worktreePath": str(boxa)},
+        "mcp:settled-1": {"threadId": "mcp:settled-1", "settled": True, "archived": False,
+                          "branch": "fix/1001", "worktreePath": str(boxa)},
+        "mcp:settled-2": {"threadId": "mcp:settled-2", "settled": True, "archived": False,
+                          "branch": "fix/1002", "worktreePath": str(boxa)},
+    }
+    fx = _fixture(tmp_path, t3, settled + active, show, show_delay=0.25)
+    log = tmp_path / "show.log"
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, extra_env={
+        "T3_CLAIM_SHOW_WORKERS": "2", "T3_CLAIM_SHOW_TIMEOUT_S": "5",
+        "T3_CLAIM_SYNC_BUDGET_S": "15", "FAKE_T3_LOG": str(log)})
+    assert rc == 0, (out, err)
+    refs = set(_refs(origin))
+    assert {"refs/claims/issue-4995", "refs/claims/issue-4996"} <= refs
+    lines = log.read_text().splitlines()
+    starts = [ln for ln in lines if ln.startswith("start ")]
+    assert len(starts) == 4, lines
+    assert all("--messages 0" in ln for ln in starts), lines
+    # Active rows are scheduled first even though the list row order put settled rows first.
+    assert {ln.split()[1] for ln in starts[:2]} == {"mcp:active-1", "mcp:active-2"}, lines
+    events = []
+    for ln in lines:
+        parts = ln.split()
+        events.append((float(parts[2]), 0 if parts[0] == "end" else 1, parts[1]))
+    concurrent = 0
+    peak = 0
+    for _ts, kind, _tid in sorted(events):
+        if kind == 1:
+            concurrent += 1
+            peak = max(peak, concurrent)
+        else:
+            concurrent -= 1
+    assert 2 <= peak <= 2, (peak, lines)
+
+
+def test_5125_show_budget_exhaustion_renews_active_and_releases_inactive(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    rows = [
+        {"threadId": THREAD_ID, "settled": False, "title": "#4995"},
+        {"threadId": "mcp:settled-5125", "settled": False, "title": "#4996"},
+    ]
+    show = {
+        THREAD_ID: {"threadId": THREAD_ID, "settled": False, "archived": False,
+                    "branch": "fix/4995", "worktreePath": str(boxa)},
+        "mcp:settled-5125": {"threadId": "mcp:settled-5125", "settled": False,
+                             "archived": False, "branch": "fix/4996",
+                             "worktreePath": str(boxa)},
+    }
+    fx = _fixture(tmp_path, t3, rows, show)
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, ttl=60)
+    assert rc == 0, (out, err)
+    refs0 = _refs(origin)
+    assert "refs/claims/issue-4995" in refs0 and "refs/claims/issue-4996" in refs0
+    active_sha0 = refs0["refs/claims/issue-4995"]
+    # Second tick: both shows stall, active row is still live, second row is settled,
+    # and a larger TTL forces renewal of the active lease. The shared budget cuts the
+    # stalled shows; the loop must not break early — the active claim renews and the
+    # settled claim releases fenced, while no claim is dropped from incomplete metadata.
+    fx2 = _fixture(tmp_path, t3, [
+        {"threadId": THREAD_ID, "settled": False, "title": "#4995"},
+        {"threadId": "mcp:settled-5125", "settled": True, "title": "#4996"},
+    ], show, show_delay=8)
+    start = time.monotonic()
+    rc2, out2, err2 = _sync(boxa, state, t3, fx2, ttl=3600, extra_env={
+        "T3_CLAIM_SYNC_BUDGET_S": "2.5", "T3_CLAIM_LIST_TIMEOUT_S": "1.0",
+        "T3_CLAIM_SHOW_TIMEOUT_S": "10", "T3_CLAIM_SHOW_WORKERS": "2"})
+    elapsed = time.monotonic() - start
+    assert elapsed < 7.0, elapsed
+    assert rc2 == 1, (out2, err2)
+    assert any("thread show" in e for e in out2["errors"]), out2
+    refs2 = _refs(origin)
+    assert "refs/claims/issue-4996" not in refs2, out2
+    assert "refs/claims/issue-4995" in refs2 and refs2["refs/claims/issue-4995"] != active_sha0, out2
+    saved = json.loads(state.read_text())["claims"]
+    assert set(saved) == {THREAD_ID}, saved
+    assert set(saved[THREAD_ID]) == {"issue-4995"}
+
+
+def _write_projection_db(db_path, records):
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "CREATE TABLE orchestration_v2_projection_threads ("
+        "thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL, archived_at TEXT, payload_json TEXT NOT NULL)")
+    for rec in records:
+        payload = {
+            "id": rec["threadId"], "projectId": rec["projectId"],
+            "title": rec["title"], "updatedAt": rec["updatedAt"],
+            "branch": rec.get("branch"), "archivedAt": rec.get("archivedAt"),
+            "worktreePath": rec.get("worktreePath"),
+            "settledAt": rec.get("settledAt"), "settledOverride": rec.get("settledOverride"),
+        }
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads "
+            "(thread_id, project_id, title, updated_at, archived_at, payload_json) "
+            "VALUES (?,?,?,?,?,?)",
+            (rec["threadId"], rec["projectId"], rec["title"], rec["updatedAt"],
+             rec.get("archivedAt"), json.dumps(payload)))
+    con.commit()
+    con.close()
+
+
+def _list_row(rec, *, settled=False):
+    # T3 0.1.16 thread list omits branch/archived for every row.
+    return {"threadId": rec["threadId"], "projectId": rec["projectId"],
+            "title": rec["title"], "updatedAt": rec["updatedAt"],
+            "settled": settled}
+
+
+def test_5163_sqlite_projection_enrichment_avoids_all_shows_at_scale(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    project = "proj-5163"
+    records = []
+    list_rows = []
+    active = {
+        "threadId": "mcp:active-5163", "projectId": project, "title": "active thread",
+        "updatedAt": "2027-01-01T00:00:00.000Z", "branch": "fix/4995",
+        "worktreePath": str(boxa),
+    }
+    records.append(active)
+    list_rows.append(_list_row(active, settled=False))
+    for i in range(119):
+        rec = {
+            "threadId": "mcp:done-%03d" % i, "projectId": project,
+            "title": "settled thread %d" % i,
+            "updatedAt": "2027-01-01T00:%02d:%02d.000Z" % (i // 60, i % 60),
+            "branch": "chore/noop", "worktreePath": None,
+            "settledAt": "2027-01-01T00:%02d:%02d.000Z" % (i // 60, i % 60),
+            "settledOverride": "settled",
+        }
+        records.append(rec)
+        list_rows.append(_list_row(rec, settled=True))
+    db = tmp_path / "t3home" / "userdata" / "statev2.sqlite"
+    _write_projection_db(db, records)
+    fx = _fixture(tmp_path, t3, list_rows, show_rc=2, show_err="show must not be called")
+    log = tmp_path / "show.log"
+    state = tmp_path / "state.json"
+    t0 = time.monotonic()
+    rc, out, err = _sync(boxa, state, t3, fx, extra_env={
+        "T3_CLAIM_STATE_DB": str(db), "T3_CLAIM_SYNC_BUDGET_S": "15",
+        "T3_CLAIM_SHOW_WORKERS": "3", "FAKE_T3_LOG": str(log)})
+    elapsed = time.monotonic() - t0
+    assert rc == 0, (out, err)
+    assert out["errors"] == [], out
+    assert out["threads_seen"] == 120 and out["active_threads"] == 1
+    assert out["acquired"] and out["acquired"][0]["key"] == "issue-4995"
+    assert set(_refs(origin)) == {"refs/claims/issue-4995"}
+    assert not log.exists() or log.read_text() == "", log.read_text() if log.exists() else ""
+    assert elapsed < 10.0, elapsed
+
+
+def test_5163_sqlite_projection_mismatch_falls_back_to_show_only_for_that_row(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    project = "proj-5163"
+    good = {
+        "threadId": "mcp:good-5163", "projectId": project, "title": "good",
+        "updatedAt": "2027-01-01T01:00:00.000Z", "branch": "fix/4995",
+        "worktreePath": str(boxa),
+    }
+    stale = {
+        "threadId": "mcp:stale-5163", "projectId": project, "title": "stale",
+        "updatedAt": "2027-01-01T01:00:01.000Z", "branch": "fix/4996",
+        "worktreePath": str(boxa),
+    }
+    badjson = {
+        "threadId": "mcp:badjson-5163", "projectId": project, "title": "badjson",
+        "updatedAt": "2027-01-01T01:00:02.000Z", "branch": "fix/4997",
+        "worktreePath": str(boxa), "archivedAt": "2027-01-01T01:00:02.000Z",
+    }
+    conflict = {
+        "threadId": "mcp:conflict-5163", "projectId": project, "title": "conflict",
+        "updatedAt": "2027-01-01T01:00:03.000Z", "branch": "fix/4999",
+        "worktreePath": str(boxa),
+    }
+    db = tmp_path / "t3home" / "userdata" / "statev2.sqlite"
+    _write_projection_db(db, [good, stale, badjson, conflict])
+    # Make the stale row fail freshness validation and the badjson row unparseable.
+    stale_list = _list_row(stale, settled=False)
+    stale_list["updatedAt"] = "2027-01-01T01:00:09.000Z"
+    conflict_list = _list_row(conflict, settled=False)
+    conflict_list["branch"] = "fix/4998"  # list-provided branch must not be overwritten
+    rows = [_list_row(good, settled=False), stale_list,
+            _list_row(badjson, settled=False), conflict_list]
+    con = sqlite3.connect(str(db))
+    con.execute("UPDATE orchestration_v2_projection_threads SET payload_json='{not-json' "
+                "WHERE thread_id='mcp:badjson-5163'")
+    con.commit()
+    con.close()
+    show_rows = {
+        "mcp:stale-5163": {"threadId": "mcp:stale-5163", "settled": False,
+                           "archived": False, "branch": "fix/4996",
+                           "worktreePath": str(boxa)},
+        "mcp:badjson-5163": {"threadId": "mcp:badjson-5163", "settled": False,
+                             "archived": False, "branch": "fix/4997",
+                             "worktreePath": str(boxa)},
+        "mcp:conflict-5163": {"threadId": "mcp:conflict-5163", "settled": False,
+                               "archived": False, "branch": "fix/4998",
+                               "worktreePath": str(boxa)},
+    }
+    fx = _fixture(tmp_path, t3, rows, show_rows)
+    log = tmp_path / "show.log"
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, extra_env={
+        "T3_CLAIM_STATE_DB": str(db), "FAKE_T3_LOG": str(log)})
+    assert rc == 0, (out, err)
+    assert out["errors"] == [], out
+    assert set(_refs(origin)) == {
+        "refs/claims/issue-4995", "refs/claims/issue-4996", "refs/claims/issue-4997",
+        "refs/claims/issue-4998"}
+    starts = sorted(ln.split()[1] for ln in log.read_text().splitlines()
+                    if ln.startswith("start "))
+    assert starts == ["mcp:badjson-5163", "mcp:conflict-5163", "mcp:stale-5163"], starts
+
+
+def test_5163_sqlite_db_unreadable_or_missing_falls_back_to_show(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": "mcp:fallback-5163", "settled": False,
+           "title": "fallback", "updatedAt": "2027-01-01T02:00:00.000Z",
+           "projectId": "proj-5163"}
+    show_rows = {"mcp:fallback-5163": {
+        "threadId": "mcp:fallback-5163", "settled": False, "archived": False,
+        "branch": "fix/4995", "worktreePath": str(boxa)}}
+    for db_factory in (lambda p: p, lambda p: p.write_text("garbage")):
+        db = tmp_path / ("bad-db-%d" % len(list(tmp_path.glob("bad-db-*"))))
+        db_factory(db)
+        fx = _fixture(tmp_path, t3, [row], show_rows)
+        log = tmp_path / "show.log"
+        if log.exists():
+            log.unlink()
+        state = tmp_path / "state.json"
+        rc, out, err = _sync(boxa, state, t3, fx, extra_env={
+            "T3_CLAIM_STATE_DB": str(db), "FAKE_T3_LOG": str(log)})
+        assert rc == 0, (out, err)
+        assert out["errors"] == [], out
+        assert set(_refs(origin)) == {"refs/claims/issue-4995"}
+        starts = [ln for ln in log.read_text().splitlines() if ln.startswith("start ")]
+        assert len(starts) == 1, starts
+
+
+def test_5125_list_timeout_full_sync_fails_closed(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, _ = _sync(boxa, state, t3, fx)
+    assert rc == 0 and "refs/claims/issue-4995" in _refs(origin)
+    before_refs = _refs(origin)
+    before_state = state.read_text()
+    fx.write_text(json.dumps({"list": [row], "list_delay": 8}))
+    start = time.monotonic()
+    rc2, out2, _ = _sync(boxa, state, t3, fx, extra_env={
+        "T3_CLAIM_SYNC_BUDGET_S": "4", "T3_CLAIM_LIST_TIMEOUT_S": "0.5",
+        "T3_CLAIM_LIST_ATTEMPTS": "2"})
+    elapsed = time.monotonic() - start
+    assert elapsed < 4.0, elapsed
+    assert rc2 == 2 and out2.get("readable") is False, out2
+    assert "timed out" in " ".join(out2["errors"]), out2
+    assert _refs(origin) == before_refs
+    assert state.read_text() == before_state

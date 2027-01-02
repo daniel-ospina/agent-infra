@@ -38,13 +38,23 @@ Canons live in different repos, and a relative path that works in one is absent 
 
 | Class | The canon it answers to | The reviewer asks | It must **not** ask |
 |---|---|---|---|
-| **code** — path membership: runtime code (`extensions/**`, `scripts/**`, `bin/**`, `src/**`, `tools/**`) and config that a runtime reads | the merge rail (`agent-infra:scripts/admin-merge.sh`) · all-repos:`AGENTS.md` hard rules · `tortoise:config/surface-manifest.yml` (MCP/SDK surface) · the plan's `Integration Surface Map` | Is the fail-closed polarity right — a gate that cannot run must not pass? Does a test fail **without** the diff (mutation proof)? Was a surface change approved by the owner? Is the attestation bound to **this** head? | marketing positioning; doc prose; whether another architecture would be nicer |
+| **code** — path membership: runtime code (`extensions/**`, `scripts/**`, `bin/**`, `src/**`, `tools/**`) and config that a runtime reads | the merge rail (`agent-infra:scripts/admin-merge.sh`) · all-repos:`AGENTS.md` hard rules · `tortoise:config/surface-manifest.yml` (MCP/SDK surface) · the plan's `Integration Surface Map` | Is the fail-closed polarity right — a gate that cannot run must not pass? Does a test fail **without** the diff (mutation proof)? Was a surface change approved by the owner? Is the attestation bound to **this** head? | marketing positioning; doc prose; whether another architecture would be nicer (cycles 1–2). At `cycle >= 3` with blockers, the only architecture question is the scoped `APPROACH_CHECK` below |
 | **gate-enforcement** — path membership: **a gate/enforcement script or extension** (`agent-infra:scripts/admin-merge.sh`, `scripts/check-pipeline-compliance.sh`, `extensions/**`), and any skill text that states a gate contract | `AGENTS.md` §Hard Cap · the plan's declared `Threat classes` sub-block · `agent-infra:extensions/loop-enforcer/tier-config-parity.test.ts` where a cap is pinned | Can this fail **open** (a wrong artifact passes / a gate is defeated) or be a **no-op** (exits 0 when it cannot run)? Is every declared threat class covered by a test that fails without the coverage? Is a bounded exit disclosed (`[ADVERSARIAL-BOUND] …`)? | prose style; whether the gate is worth having (that is the plan's decision) |
 | **protocol** — path membership: `AGENTS.md`, `templates/**`, and **`skills/**`** (a skill is executable protocol: it says what an agent must do) | the repo's own `AGENTS.md` / `templates/AGENTS.base.md` **and** the drift pins that bind them (`agent-infra:tests/materialize-agents/run.sh`, `scripts/check-skill-lint.mjs`, `scripts/ci/enforce-protocol-table.sh`) | Is a hard rule **weakened** rather than extended? Do the pinned anchors still hold (count and value)? Does the base ⊆ `AGENTS.md` pin still hold? | product behaviour; whether the rule is philosophically right |
 | **docs-product** — path membership: `docs/**` except `docs/ops/**` and `docs/plans/**` | the doc index it is placed in (`tortoise:docs/00_index.md`, Diátaxis) · the doc's own stated contract · canonical terms (`tortoise:docs/ONTOLOGY.md`) | Does every behavioural claim trace to code/tests **in that tree**, with a provenance? Do links resolve; is it in the index? Are canonical terms used? | absolute correctness of the world; code style; whether the feature is a good idea |
 | **docs-marketing** — path membership: `tortoise:website/**`, `**/blog/**`, and the marketing surfaces a contract names per repo (site copy, SEO content, campaign assets) — **no path in the repo matches ⇒ `class-uncertain: docs-marketing vs docs-product`**, never a silent fall to `code` | the marketing canon for that surface — **name the artifact in the contract**: category architecture, the positioning doc, the SEO target/keyword artifact (e.g. `eldato:docs/teams/*/domains (S1)/growth/`, `tortoise:website/functions/blog/_shared/seo-keywords.ts`), plus `skills/seo-content-generation` claim discipline | Is the claim aligned with the category architecture and the positioning line? Does it serve the declared SEO target? Does it claim a negative universal (forbidden by the content discipline)? | **code correctness** · **absolute factual correctness** — marketing argues a position; its bar is alignment with the canon, not a specification |
 | **ops-infra** — path membership: `docs/ops/**`, `enforcement/**`, deployment/CI runbooks and the host scripts they describe | the runbook it amends · `agent-infra:docs/ops/fleet-liveness.md` (declared-population rules) · the reap/ancestry rules in `AGENTS.md` | What happens when the tool **cannot answer** — fail closed, or declare the unread population? Is the effect reversible? Could it act on a human's terminal, or on a peer lane's claim or worktree? | product UX; prose taste; whether the box should exist |
 | **research-decision** — path membership: `docs/plans/**` (a plan/decision document) and a decision comment or Tortoise point | the decision's own home (its issue, plan doc, or Tortoise point) · the `OVERRIDES:` convention in `AGENTS.md` | Is the evidence **measured and dated** (a provenance, not a recollection)? Was the contradiction test run before adoption? Is there an `OVERRIDES:` line where it departs from the default? | implementation detail; style; whether the topic is interesting |
+
+### Code re-review with remaining blockers
+
+After three completed fixes and on each later re-review, assess only the current defect
+class against the compact history of earlier failures. Does the design handle the range
+of cases, or does each repair add an exception that leaves the class unresolved?
+Return `APPROACH_CHECK: sound` or `APPROACH_CHECK: whack-a-mole-reframe` with cycle,
+class and structural evidence as a separate record per `code-review` L6. Cite the failing
+path or test. Exclude speculative redesigns. This check never promotes a P3 or requests
+another round for a clean scan.
 
 **Two classes match the same path?** Two cases, and they are not the same rule:
 
@@ -81,6 +91,17 @@ The author writes this into the plan/scoping artifact — not into the reviewer'
 
 **Acceptance is coverage, not cycles.** The contract is met when every `R<n>` (and every `T<n>`, where declared) has its evidence — not when a review counter reaches a number. A reviewer that stops at *n* cycles with an uncovered `R<n>` has failed the contract, however long it ran.
 
+<!-- contract:inventories:start -->
+### Scoping and plan inventories
+
+**Discovery coverage** (#5100). Verify the invariant, bucket rules and programmatic discovery check. Missing families, unchecked behavior, incorrect executable instructions and wrong public contracts block. Use [P3] only for an illustrative omission when the check covers that member and its required behavior.
+
+- At scope and plan time, identify the authoritative sources, discovery predicate, exclusions and expected behavior per bucket. Require a falsifiable check that fails on missing input, skipped families, unknown members and violations. An inventory copied from the examples cannot prove completeness.
+- At BUILD/PROVE, run the check on the actual population. Show it fails when a required member loses coverage or a new member matches no bucket. A route missing from the examples but discovered, classified and tested is advisory. A route the predicate misses, or one assigned the wrong policy, blocks even if named in prose.
+- Preserve explicit enumeration requirements, including public API lists and executable protocol tables. Record advisory notes outside the fix loop. Never ask for another round solely to expand the examples.
+<!-- contract:inventories:end -->
+
+<!-- contract:reviewer-output:start -->
 ## Reviewer output shape
 
 ```
@@ -112,12 +133,15 @@ OUT-OF-SCOPE: <what> — suggested issue: <title>
 - Evidence is a command output or a `file:line` — and for a cited line, **open it and quote it**. Never an impression.
 - The reviewer does not propose scope expansion; it may note one after `OUT-OF-SCOPE`.
 - `THREAT SURFACE COVERED` is the clean exit **only** for a declared `Threat classes` block (gate-enforcement), and it must name the classes it checked.
+<!-- contract:reviewer-output:end -->
 
+<!-- contract:dispatch-owners:start -->
 ## Boundaries
 
-- **This skill does not decide review counts or cycle bounds.** Those are `proportional-gates` §Review Cycles (the **code panel's** counts) and the contract above (acceptance). The **one exception, stated so the two owners cannot disagree**: the pre-code `PLAN-VERIFY` verifier count comes from `issue-scoping` §Tier Scaling (standard 1, complex 2), because that gate is not the code panel and `proportional-gates`' `standard` = 2 is a code-panel number (`agent-infra:extensions/loop-enforcer/termination.ts:135`). A surface-coverage exit is not a licence to stop early: uncovered `R<n>` items block.
+- **Dispatch and limits.** `issue-scoping` §Tier Scaling owns the frontier verifier default for scoping and PLAN-VERIFY. `proportional-gates` §Review Cycles owns the code panel and tier budgets. Require distinct lenses or distinct model families for parallel reviews under those rules. Uncovered `R<n>` items still block.
 - **It does not weaken the hard rules.** Attestation at the exact head, MCP/SDK surface approval, worktree isolation, and "never edit a PR body after recording a review" apply to every class — including `docs-marketing`.
-- **It does not select reviewers.** Panel composition and depth stay with `code-review` (Step 3.6 risk class) and `proportional-gates`, **except** the pre-code `PLAN-VERIFY` count above; this skill says **which questions** a panel or verifier asks.
+- **It does not select reviewers.** Apply the questions for every matching class, even when one verifier covers multiple blocks.
+<!-- contract:dispatch-owners:end -->
 
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.

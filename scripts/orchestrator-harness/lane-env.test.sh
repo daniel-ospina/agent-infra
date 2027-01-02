@@ -171,6 +171,75 @@ else
   bad "(A14) lane.sh not found beside this test"
 fi
 
+echo "── A15: \$HOME/pi-keys.env & \$CELL_HOME/keys.env precedence (matches wt_lane_pair / spawn-gate / preflight) ──"
+mkdir -p "$T/home_pi" "$T/home_both" "$T/cell_override"
+printf 'LANE_CANARY_A=from-pi-keys\n' > "$T/home_pi/pi-keys.env"
+out_pi="$(env -i PATH=/usr/bin:/bin HOME="$T/home_pi" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
+eq "$out_pi" "from-pi-keys" "(A15a) falls back to \$HOME/pi-keys.env when keys.env is absent"
+
+printf 'LANE_CANARY_A=from-keys\nLANE_CANARY_B=only-in-keys\n' > "$T/home_both/keys.env"
+printf 'LANE_CANARY_A=from-pi-keys\n' > "$T/home_both/pi-keys.env"
+out_both="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_both" "from-pi-keys/only-in-keys" "(A15b) \$HOME/pi-keys.env overrides \$HOME/keys.env while keeping non-colliding keys"
+
+printf 'LANE_CANARY_A=from-cell\n' > "$T/cell_override/keys.env"
+out_cell="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_override" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_cell" "from-cell/only-in-keys" "(A15c) \$CELL_HOME/keys.env overrides \$HOME/* while keeping non-colliding keys"
+
+out_ev="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_override" ENV_FILE="$T/explicit.env" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_ev" "from-envfile/<unset>" "(A15d) ENV_FILE still wins exclusively over \$HOME/* and \$CELL_HOME/*"
+
+printf 'unset ENV_FILE\nLANE_CANARY_A=from-explicit\n' > "$T/explicit_unset.env"
+out_eu="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_override" ENV_FILE="$T/explicit_unset.env" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_eu" "from-explicit/<unset>" "(A15e) explicit ENV_FILE containing unset ENV_FILE does not fall through to \$HOME/* or \$CELL_HOME/*"
+
+mkdir -p "$T/home_setev"
+printf 'export ENV_FILE=%q\nLANE_CANARY_A=from-keys\n' "$T/explicit.env" > "$T/home_setev/keys.env"
+printf 'LANE_CANARY_B=from-pikeys-b\n' > "$T/home_setev/pi-keys.env"
+out_se="$(env -i PATH=/usr/bin:/bin HOME="$T/home_setev" CELL_HOME="$T/cell_override" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_se" "from-cell/from-pikeys-b" "(A15f) export ENV_FILE inside \$HOME/keys.env does not truncate \$HOME/pi-keys.env or \$CELL_HOME/keys.env"
+
+out_sl="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both/" CELL_HOME="$T/home_both" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_sl" "from-pi-keys/only-in-keys" "(A15g) trailing-slash HOME equals CELL_HOME so pi-keys.env still overrides keys.env"
+
+echo "── A15h–l: cross-file PI_LANE_* pairing (keys.env model + pi-keys.env provider must not half-pin) ──"
+mkdir -p "$T/pair_halfpin" "$T/pair_blank" "$T/pair_valid"
+printf 'export PI_LANE_MODEL=deepseek-reasoner\nexport DEEPSEEK_API_KEY=sk-a\n' > "$T/pair_halfpin/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\n' > "$T/pair_halfpin/pi-keys.env"
+out_hp="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_halfpin" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_hp" "codex/<unset>" "(A15h) provider switch across files clears the earlier file's PI_LANE_MODEL (no half-pin)"
+
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$T/pair_blank/keys.env"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=\n' > "$T/pair_blank/pi-keys.env"
+out_bl="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_blank" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_bl" "deepseek/deepseek-reasoner" "(A15i) a later blank PI_LANE_MODEL= does not clobber an earlier non-empty model"
+
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$T/pair_valid/keys.env"
+out_v="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_valid" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_v" "deepseek/deepseek-reasoner" "(A15j) a file pair for the same provider is still exported"
+
+mkdir -p "$T/pair_amb" "$T/pair_ambp"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$T/pair_amb/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\n' > "$T/pair_amb/pi-keys.env"
+out_am="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_amb" PI_LANE_MODEL=deepseek-reasoner bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_am" "<unset>/deepseek-reasoner" "(A15k) ambient PI_LANE_MODEL is not re-paired with a file provider (run_agent defaults the provider to deepseek)"
+
+printf 'export PI_LANE_MODEL=deepseek-reasoner\n' > "$T/pair_ambp/keys.env"
+out_ap="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_ambp" PI_LANE_PROVIDER=codex bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_ap" "codex/<unset>" "(A15l) ambient provider keeps a file model for another provider from riding along"
+
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ lane-env suite: all $pass assertions passed"; else echo "❌ lane-env suite: $fail failure(s), $pass passed"; fi
 exit $([ "$fail" -eq 0 ] && echo 0 || echo 1)

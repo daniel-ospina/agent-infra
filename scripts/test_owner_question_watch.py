@@ -9,7 +9,7 @@ no private repository names/URLs/VM ids, #4952 zero-peer-link preserved):
   2. Repeated outbound-only Mac `poll` ticks yield ONE deduplicated self-contained
      Mac question entry (call count = 1, not N).
   3. Outbound `reply` routes via
-     `cmux vm exec <vm-id> -- t3 thread send mcp:synthetic-lane-1 <msg>`, records
+     `cmux vm exec` to the cell's `t3 thread send mcp:synthetic-lane-1 <msg>`, records
      `reply_delivered_at` / `reply_delivery_target`; a second call is idempotent
      (`already_delivered`, zero duplicate `t3 thread send`).
   4. Two OPEN questions on the same `(origin_host, t3_thread_id)`: answering the
@@ -23,6 +23,8 @@ no private repository names/URLs/VM ids, #4952 zero-peer-link preserved):
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -329,11 +331,7 @@ def test_reply_outbound_positional_idempotent_and_fail_closed(tmp_path, monkeypa
     assert out["transitioned_to"] == "ANSWERED"
     assert watch.health_check(str(state_file))[1] == watch.EXIT_FAILED
 
-    cmux_lines = cmux_log.read_text().splitlines()
-    assert any(
-        line == "vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 Option 1: canary first"
-        for line in cmux_lines
-    ), cmux_lines
+    assert "vm exec vm-cell-3 -- sh -c " in cmux_log.read_text()
     t3_calls = [json.loads(l) for l in t3_log.read_text().splitlines() if l.strip()]
     sends = [c for c in t3_calls if c["argv"][:2] == ["thread", "send"]]
     assert sends == [{"argv": ["thread", "send", "mcp:synthetic-lane-1", "Option 1: canary first"]}]
@@ -523,7 +521,7 @@ def test_cli_poll_and_reply_with_synthetic_t3_cmux_stubs(tmp_path):
     r_out = json.loads(r1.stdout)
     assert r_out["delivered"] is True and r_out["status"] == "delivered"
     cmux_text = cmux_log.read_text()
-    assert "vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 Option 1: canary first" in cmux_text
+    assert "vm exec vm-cell-3 -- sh -c " in cmux_text
     t3_after = [json.loads(l) for l in t3_log.read_text().splitlines() if l.strip()]
     assert len(t3_after) == 2
     assert t3_after[-1]["argv"] == ["thread", "send", "mcp:synthetic-lane-1", "Option 1: canary first"]
@@ -874,8 +872,9 @@ def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_pa
     w2, _, _ = _mac_watcher(remote, tmp_path, notifier, cmux_bin=str(cmux), env=env_map)
     ok, orc = w2.reply("oq-generic-1", "answer via map")
     assert orc == 0 and ok["delivered"] is True, ok
-    assert ("vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 answer via map"
-            in cmux_log.read_text())
+    assert "vm exec vm-cell-3 -- sh -c " in cmux_log.read_text()
+    assert json.loads(t3_log.read_text())["argv"] == [
+        "thread", "send", "mcp:synthetic-lane-1", "answer via map"]
 
 
 def _routing_gate():
@@ -1188,7 +1187,7 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
         if argv[:3] == [str(cmux), "vm", "exec"]:
             if os.environ.get("CMUX_FAIL_EXEC") == "1":
                 return 1, "", "cell temporarily unreachable"
-            sent_to_cell.append(argv[5:])
+            sent_to_cell.append(argv[-5:])
             return 0, "ok", ""
         return 1, "", "unexpected argv: %r" % (argv,)
 
@@ -1346,7 +1345,7 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, ret
         if argv[1:3] == ["vm", "exec"]:
             if fail_first and fail_first.pop():
                 return 1, "", "transient"
-            sent.append((argv[3], argv[8], argv[9]))
+            sent.append((argv[3], *argv[-2:]))
             return 0, "ok", ""
         return 1, "", "unexpected"
 
@@ -1419,8 +1418,9 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, ret
     # to the surviving question, even after the new post becomes visible.
     first = _open_cloud_question(remote, tmp_path, rid="oq-first")
     assert watcher.watch()[1] == 0
-    inbox_messages.append({"role": "user", "runId": "early", "text": "Yes"})
     second = _open_cloud_question(remote, tmp_path, rid="oq-second", thread="mcp:second")
+    assert watcher.poll()[0]["surfaced"] == ["oq-second"]
+    inbox_messages.append({"role": "user", "runId": "ambiguous", "text": "Yes"})
     surface = notifier.surface
     notifier.surface = lambda rec, *a, **kw: (
         {"ok": False} if rec["receipt_id"] == "disambiguate" else surface(rec, *a, **kw))
@@ -1441,6 +1441,8 @@ def rolling_inbox(tmp_path):
 
     path = str(tmp_path / "state.json")
     box = SimpleNamespace(rows=[], calls=[], attempts=[], fail=False, rc=0, path=path)
+    box.notifier = FakeNotifier("inbox")
+    box.notifier.t3_bin = "fake"
     post = "synthetic watcher post"
     digest = hashlib.sha256((post + "\n").encode()).hexdigest()
     box.rows.append(dict(role="assistant", runId="baseline", text=post))
@@ -1457,14 +1459,14 @@ def rolling_inbox(tmp_path):
             result["thread"] = {"threadId": "inbox", "itemCount": items}
         return box.rc, json.dumps(result), "private-marker"
 
-    def reply(rid, text):
+    def reply(rid, text, *, format_structured=False):
         box.attempts.append((rid, text))
         return ({"status": "failed"}, 1) if box.fail else ({"status": "delivered"}, 0)
 
     def tick():
         watcher = watch.OwnerQuestionWatcher(
             store=None, qt=None, state_file=path, host="test", env={}, runner=read,
-            notifier=SimpleNamespace(mac_thread_id="inbox", t3_bin="fake"))
+            notifier=box.notifier)
         watcher.reply = reply
         return watcher.ingest_inbox_replies()
 
@@ -1473,7 +1475,7 @@ def rolling_inbox(tmp_path):
             n = str(len(box.rows))
             box.rows.append(dict(role=role, runId=n, text="synthetic-" + n))
 
-    box.tick, box.append = tick, append
+    box.tick, box.append, box.reply = tick, append, reply
     box.cursor = lambda: watch.load_state(path)["inbox_cursor"]
     return box
 
@@ -2360,6 +2362,611 @@ def test_5064_status_write_failure_keeps_unmeasured(relay, monkeypatch):
     assert rc == 1 and health["last_inbox_status"] == "unmeasured"
 
 
+# #5084 — all probes and outbound effects terminate in this synthetic transport.
+class OriginTransport(FakeNotifier):
+    t3_bin = "synthetic-t3"
+
+    def __init__(self):
+        super().__init__()
+        self.link = dict(environmentId="env-3", label="arbitrary", access="auto",
+                         expiresAt="2099-01-01T00:00:00Z", status="reachable", lastError=None)
+        self.links = [self.link]
+        self.shows = {}
+        self.reads = []
+        self.replies = []
+        self.inbox = []
+
+    def deliver(self, rec):
+        tid = rec["t3_thread_id"]
+        thread = dict(threadId=tid, pinned=True, archived=False, settled=False, snoozed=False,
+                      parentThreadId=None, relationshipToParent=None,
+                      link=f"[Synthetic lane](t3-thread://v2/env-3/{tid})")
+        show = self.shows.setdefault(tid, dict(thread=thread, messages=[], error=None))
+        show["messages"].append(dict(role="assistant", runId="run-1",
+                                     text=qt.reminder_text(rec["brief"], receipt_id=rec["receipt_id"])))
+        return show
+
+    def surface(self, receipt, message, **kw):
+        self.inbox.append(dict(role="assistant", runId="watch", text=message))
+        return super().surface(receipt, message, **kw)
+
+    def run(self, argv, timeout):
+        assert 0 < timeout <= 30
+        if argv == [self.t3_bin, "environment", "list", "--json"]:
+            return 0, json.dumps(self.links), ""
+        if argv[:4] == [self.t3_bin, "thread", "show", self.mac_thread_id]:
+            thread = dict(threadId=self.mac_thread_id, itemCount=len(self.inbox))
+            return 0, json.dumps(dict(thread=thread, messages=self.inbox[-int(argv[-2]):])), ""
+        if argv == ["cmux", "vm", "list"]:
+            return 0, "NAME\tLABEL\tSTATE\nvm-3\tpi-cell-3\trunning\n", ""
+        assert argv[:7] == ["cmux", "vm", "exec", "vm-3", "--", "sh", "-c"]
+        name, command, action, tid, *args = argv[8:]
+        assert (name, command) == ("t3", "thread")
+        if action == "show":
+            assert args == ["--messages", "8", "--json"]
+            self.reads.append(tid)
+            if tid in self.shows:
+                return 0, json.dumps(self.shows[tid]), ""
+            return 1, "", "thread_not_found"
+        assert action == "send"
+        self.replies.append([tid, *args])
+        return (0, "ok", "") if tid in self.shows else (1, "", "thread_not_found")
+
+
+@pytest.fixture
+def origins(tmp_path):
+    remote = _bare_remote(tmp_path)
+    transport = OriginTransport()
+
+    def create(rid="oq-current", tid="mcp:visible"):
+        store = _open_cloud_question(remote, tmp_path, rid=rid, thread=tid)
+        rec = store.lookup(rid)["receipt"]
+        rec.update(brief=dict(_mixed_criteria(), tortoise_decision_id="synthetic-decision"),
+                   gate_type="criteria_check", origin_thread_id="mcp:visible")
+        rec.update(brief_text=qt.format_brief(rec["brief"], receipt_id=rid),
+                   reminder_text=qt.reminder_text(rec["brief"], receipt_id=rid))
+        store.save(rec)
+        return store, rec
+
+    def restart():
+        watcher, _, _ = _mac_watcher(remote, tmp_path, transport, cmux_bin="cmux", env={"PATH": ""})
+        watcher.runner = transport.run
+        return watcher
+    return transport, create, restart
+
+
+@pytest.mark.parametrize("install", ["home", "missing", "nonexecutable", "failing-path"])
+def test_5084_noninteractive_cmux(origins, tmp_path, install):
+    transport, create, restart = origins
+    store, rec = create()
+    home = tmp_path / "cell home"
+    bindir = tmp_path / "cell-bin"
+    bindir.mkdir()
+    (bindir / "sh").symlink_to("/bin/sh")
+    local = home / ".local/bin/t3"
+    local.parent.mkdir(parents=True)
+    (home / ".profile").write_text("exit 91\n")
+    (home / "show").write_text(json.dumps(transport.deliver(rec)))
+    log = home / "calls"
+    log.touch()
+
+    def install_t3(path, rc):
+        path.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+home = Path.home()
+with (home / 'calls').open('a') as out:
+    print(json.dumps(sys.argv), file=out)
+if sys.argv[1:3] == ['thread', 'show']:
+    print((home / 'show').read_text())
+sys.exit({rc})
+""")
+        path.chmod(0o755)
+
+    if install != "missing":
+        install_t3(local, 0)
+    if install == "nonexecutable":
+        local.chmod(0o644)
+    if install == "failing-path":
+        # A binary can accept the send and still exit 127. Never try the other one.
+        install_t3(bindir / "t3", 127)
+
+    cmux = tmp_path / "cmux"
+    cmux.write_text(f"""#!{sys.executable}
+import os, shlex, sys
+if sys.argv[1:] == ['vm', 'list']:
+    print('NAME\\tLABEL\\tSTATE\\nvm-3\\tpi-cell-3\\trunning')
+    sys.exit(0)
+assert sys.argv[1:5] == ['vm', 'exec', 'vm-3', '--']
+os.execve('/bin/sh', ['sh', '-c', shlex.join(sys.argv[5:])],
+          {{'HOME': {str(home)!r}, 'PATH': {str(bindir)!r}}})
+""")
+    cmux.chmod(0o755)
+    watcher = restart()
+    watcher.cmux_bin = str(cmux)
+
+    def run(argv, timeout):
+        if argv[0] == transport.t3_bin:
+            return transport.run(argv, timeout)
+        assert argv[0] == str(cmux)
+        return watch.default_runner(argv, timeout=timeout)
+
+    watcher.runner = run
+    rid, tid = rec["receipt_id"], rec["t3_thread_id"]
+    visible = install == "home"
+    for _ in range(2):
+        result, rc = watcher.poll()
+        assert rc == 0 and result["origin_visible"] == ([rid] if visible else [])
+    assert len(transport.surfaces) == (0 if visible else 1)
+    message = "  '\"; $(> \"$HOME/expanded\") `echo hi` * $HOME \\\nsecond line\t& | < >\n"
+    result, rc = watcher.reply(rid, message)
+    saved = store.lookup(rid)["receipt"]
+    if visible:
+        assert rc == 0 and result["delivered"] and saved["state"] == "ANSWERED"
+        assert watcher.reply(rid, message)[0]["already_delivered"]
+    else:
+        assert rc == watch.EXIT_FAILED and result["status"] == "send-failed"
+        assert result["rc"] == 127 and not result["delivered"]
+        assert saved["state"] == "OPEN" and not saved.get("reply_delivered_at")
+        assert not transport.unpins
+    assert not (home / "expanded").exists()
+    binary = str(local if visible else bindir / "t3")
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    shows = [[binary, "thread", "show", tid, "--messages", "8", "--json"]] * (2 if visible else 1)
+    expected = shows + [[binary, "thread", "send", tid, message]]
+    assert calls == (expected if install in ("home", "failing-path") else [])
+
+
+@pytest.mark.parametrize("route, workflow", [
+    ("HUMAN_APPROVAL", "HUMAN_APPROVAL"), ("TORTOISE_LIGHT", ""), ("", "TORTOISE_LIGHT"),
+])
+def test_5084_origin_validation_matches_submission_route(origins, route, workflow):
+    t, create, restart = origins
+    store, rec = create()
+    rec.update(route=route, required_workflow=workflow, gate_type="decision")
+    brief = rec["brief"]
+    brief["gate_type"] = "decision"
+    for field in ("criteria", "validation_plan", "tortoise_decision_id"):
+        del brief[field]
+    if route == "HUMAN_APPROVAL":
+        del brief["why_human"]  # The route itself carries the approval requirement.
+    store.save(rec)
+    t.deliver(rec)
+    valid = not qt.lint_brief(brief, route=route, required_workflow=workflow)
+    assert valid == (route == "HUMAN_APPROVAL")
+    out, rc = restart().poll()
+    assert rc == 0 and out["origin_visible"] == (["oq-current"] if valid else [])
+    assert out["surfaced"] == ([] if valid else ["oq-current"])
+
+
+def test_5084_origin_rechecked_after_restart_and_loss(origins):
+    t, create, restart = origins
+    store, rec = create()
+    show = t.deliver(rec)
+    for _ in range(2):
+        w = restart()
+        out, rc = w.watch()
+        assert rc == 0 and out["poll"]["origin_visible"] == ["oq-current"]
+        state = watch.load_state(w.state_file)
+        assert not state["entries"] and not state["groups"]
+        assert rec["reminder_text"] not in json.dumps(state)
+    assert not t.surfaces and not t.pins and t.reads == ["mcp:visible"] * 2
+    show["thread"]["snoozed"] = True
+    assert restart().watch()[0]["poll"]["surfaced"] == ["oq-current"]
+    show["thread"]["snoozed"] = False
+    t.inbox.append(dict(role="user", runId="owner", text="Approve criteria"))
+    assert restart().watch()[0]["inbox"]["routed"]
+    assert t.replies == [["mcp:visible", "Approve criteria"]]
+    assert len(t.surfaces) == len(t.pins) == len(t.unpins) == 1
+    assert store.lookup("oq-current")["receipt"]["state"] == "ANSWERED"
+
+
+def test_5084_shared_origin_is_not_a_reply_route_or_supersession(origins):
+    t, create, restart = origins
+    older, old = create("oq-older", "mcp:missing")
+    current, rec = create()
+    t.deliver(rec)
+    out, rc = restart().watch()
+    assert rc == 0 and out["poll"]["surfaced"] == ["oq-older"]
+    assert out["poll"]["origin_visible"] == ["oq-current"]
+    assert t.pins == ["mcp:missing"]
+    t.inbox.append(dict(role="user", runId="owner", text="Ref: oq-older yes"))
+    for _ in range(2):
+        assert restart().watch()[0]["inbox"]["retryable"]
+        for store, rid in [(older, "oq-older"), (current, "oq-current")]:
+            saved = store.lookup(rid)["receipt"]
+            assert saved["state"] == "OPEN" and not saved.get("reply_delivered_at")
+    assert t.replies == [["mcp:missing", "Ref: oq-older yes"]] * 2
+    assert not t.unpins and len(t.surfaces) == 1
+    older.transition(old["receipt_id"], "WITHDRAWN", "synthetic")
+    assert restart().watch()[0]["poll"]["cleared"] == ["oq-older"]
+    assert t.unpins == ["oq-older"] and len(t.replies) == 2
+    current.transition("oq-current", "ANSWERED", "synthetic")
+    assert not restart().poll()[0]["unpins"] and len(t.unpins) == 1
+
+
+@pytest.mark.parametrize("lost_before_close", [False, True])
+def test_5084_peer_protects_existing_pin_only(origins, lost_before_close):
+    t, create, restart = origins
+    origin, rec = create()
+    show = t.deliver(rec)
+    other, _ = create("oq-other")
+    assert restart().poll()[0]["surfaced"] == ["oq-other"]
+    assert t.reads == ["mcp:visible"]
+    other.transition("oq-other", "WITHDRAWN", "synthetic")
+    assert restart().poll()[0]["kept_pinned"] and not t.unpins
+    if lost_before_close:
+        show["thread"]["pinned"] = False
+        t.surface = lambda *a, **kw: {"ok": False, "error": "temporary"}
+        assert not restart().poll()[0]["surfaced"]
+    origin.transition("oq-current", "WITHDRAWN", "synthetic")
+    assert restart().poll()[0]["cleared"] == ["oq-other"]
+    assert t.unpins == ["oq-other"] and len(t.pins) == 1
+
+
+def test_5084_changed_brief_rejects_stale_delivery(origins):
+    t, create, restart = origins
+    store, rec = create()
+    t.deliver(rec)
+    assert not restart().poll()[0]["surfaced"]
+    rec["brief"]["criteria"] = "Changed criteria for the next release."
+    store.save(rec)  # Deliberately leave the old cached renderings.
+    assert restart().poll()[0]["surfaced"] == ["oq-current"]
+    assert rec["brief"]["criteria"] in t.surfaces[0]["message"]
+    assert restart().poll()[0]["deduped"] == ["oq-current"]
+
+
+@pytest.mark.parametrize("damage", [
+    "unlinked", "expired", "offline", "read_only", "ambiguous", "different_env", "bad_link",
+    "absent_pin", "snoozed", "archived", "settled", "child", "wrong_thread", "conflict", "only_pin",
+    "user_echo", "partial", "different_receipt", "unknown", "thread_error", "timeout",
+])
+def test_5084_missing_proof_requires_fallback(damage, tmp_path):
+    t = OriginTransport()
+    rec = dict(receipt_id="oq-current", origin_host="pi-cell-3", t3_thread_id="mcp:visible",
+               brief=_mixed_criteria())
+    show = t.deliver(rec)
+    thread, msg = show["thread"], show["messages"][0]
+    if damage == "unlinked":
+        t.links.clear()
+    elif damage == "expired":
+        t.link["expiresAt"] = "2000-01-01T00:00:00Z"
+    elif damage == "offline":
+        t.link["status"] = "unreachable"
+    elif damage == "read_only":
+        t.link["access"] = "read-only"
+    elif damage == "ambiguous":
+        t.links.append(dict(t.link))
+    elif damage == "different_env":
+        t.link["environmentId"] = "env-other"
+    elif damage == "bad_link":
+        thread["link"] = "[wrong](t3-thread://v2/env-3/mcp:other)"
+    elif damage == "absent_pin":
+        del thread["pinned"]
+    elif damage in ("snoozed", "archived", "settled"):
+        thread[damage] = True
+    elif damage == "child":
+        thread["relationshipToParent"] = "subagent"
+    elif damage == "wrong_thread":
+        thread["threadId"] = "mcp:sibling"
+    elif damage == "conflict":
+        show["threadId"] = "mcp:sibling"
+    elif damage == "only_pin":
+        show["messages"] = []
+    elif damage == "user_echo":
+        msg["role"] = "user"
+    elif damage == "partial":
+        msg["text"] = "(Receipt oq-current)"
+    elif damage == "different_receipt":
+        msg["text"] = msg["text"].replace("oq-current", "oq-sibling")
+    elif damage == "unknown":
+        thread["snoozed"] = None
+    elif damage == "thread_error":
+        show["error"] = "thread_not_found"
+    elif damage == "timeout":
+        t.run = lambda *a, **kw: (124, "", "private timeout")
+    w = watch.OwnerQuestionWatcher(store=None, qt=qt, state_file=str(tmp_path / "s"),
+                                   host="mac", notifier=t, cmux_bin="cmux", runner=t.run)
+    assert w._visible_origins({"oq-current": rec}) == set()
+
+
+def test_5084_changed_during_probe_abstains(origins):
+    t, create, restart = origins
+    store, rec = create()
+    t.deliver(rec)
+    w = restart()
+
+    def close(argv, timeout):
+        if "show" in argv:
+            store.transition("oq-current", "WITHDRAWN", "synthetic")
+            return 1, "", "private detail"
+        return t.run(argv, timeout)
+
+    w.runner = close
+    out, rc = w.poll()
+    assert rc == watch.EXIT_UNMEASURED and out["abstained"]
+    assert "private detail" not in json.dumps(out)
+    assert restart().poll()[0]["active_foreign_open"] == []
+    assert not t.surfaces and not t.pins
+
+
+@pytest.mark.parametrize("change", ["route", "criteria", "superseded", "legacy"])
+def test_5084_queued_answer_cannot_follow_changed_submission(origins, change):
+    t, create, restart = origins
+    store, rec = create()
+    assert restart().watch()[0]["poll"]["surfaced"] == ["oq-current"]
+    if change == "legacy":
+        path = restart().state_file
+        state = watch.load_state(path)
+        state["entries"]["oq-current"].pop("submitted")
+        state["entries"]["oq-current"].pop("body_digest")
+        watch.save_state(path, state)
+    t.inbox.append(dict(role="user", runId="owner", text="Ref: oq-current yes"))
+    assert restart().watch()[0]["inbox"]["retryable"]
+    assert t.replies == [["mcp:visible", "Ref: oq-current yes"]]
+    if change == "route":
+        rec["t3_thread_id"] = "mcp:other"
+    elif change in ("criteria", "legacy"):
+        rec["brief"]["criteria"] = "Require a second canary before rollout."
+    else:
+        rec["superseded_by"] = "oq-next"
+        _, other = create("oq-next")
+        t.deliver(other)
+    store.save(rec)
+    t.deliver(rec)
+    if change == "criteria":
+        t.links.clear()
+    out, _ = restart().watch()
+    if change == "route":
+        assert out["poll"]["route_conflicts"] == ["oq-current"]
+    elif change == "criteria":
+        assert out["poll"]["surfaced"] == ["oq-current"]
+        assert rec["brief"]["criteria"] in t.surfaces[-1]["message"]
+    else:
+        assert out["poll"]["origin_visible"] == ["oq-next" if change == "superseded" else "oq-current"]
+    assert not restart().watch()[0]["poll"]["surfaced"]
+    assert len(t.replies) == 1 and not t.unpins
+    saved = store.lookup("oq-current")["receipt"]
+    assert saved["state"] == "OPEN" and not saved.get("reply_delivered_at")
+
+
+def test_5084_nested_reply_does_not_restart_probe_budget(origins):
+    t, create, restart = origins
+    _, rec = create()
+    t.deliver(rec)
+    create("oq-inbox")
+    assert restart().watch()[0]["poll"]["surfaced"] == ["oq-inbox"]
+    t.reads.clear()
+    t.inbox.append(dict(role="user", runId="owner", text="Ref: oq-inbox yes"))
+    out, rc = restart().watch()
+    assert rc == 0 and out["inbox"]["routed"]
+    assert t.reads == ["mcp:visible"] and len(t.surfaces) == 1
+
+
+def test_5084_all_origin_reads_share_one_deadline(tmp_path, monkeypatch):
+    t = OriginTransport()
+    elapsed = [0]
+    budgets = []
+
+    def run(argv, timeout):
+        budgets.append(timeout)
+        elapsed[0] += 8
+        return t.run(argv, timeout)
+
+    w = watch.OwnerQuestionWatcher(store=None, qt=qt, state_file=str(tmp_path / "s"),
+                                   host="mac", notifier=t, cmux_bin="cmux", runner=run)
+    monkeypatch.setattr(watch.time, "monotonic", lambda: elapsed[0])
+    rec = dict(receipt_id="oq-current", origin_host="pi-cell-3", t3_thread_id="mcp:visible",
+               brief=_mixed_criteria())
+    t.deliver(rec)
+    assert not w._visible_origins({"oq-current": rec})
+    assert budgets == [15, 7] and not t.reads
+
+
+def test_5084_nested_cleanup_preserves_revised_origin_delivery(origins):
+    t, create, restart = origins
+    origin, rec = create()
+    create("oq-inbox")
+    assert restart().watch()[0]["poll"]["surfaced"] == ["oq-current", "oq-inbox"]
+    rec["brief"]["criteria"] = "Check both cells before rollout."
+    origin.save(rec)
+    t.deliver(rec)
+    t.inbox.append(dict(role="user", runId="owner", text="Ref: oq-inbox yes"))
+    out, _ = restart().watch()
+    assert out["poll"]["origin_visible"] == ["oq-current"] and out["inbox"]["routed"]
+    assert not restart().watch()[0]["poll"]["surfaced"]
+    assert [s["receipt_id"] for s in t.surfaces] == ["oq-current", "oq-inbox"]
+    t.links.clear()
+    assert restart().watch()[0]["poll"]["surfaced"] == ["oq-current"]
+    assert rec["brief"]["criteria"] in t.surfaces[-1]["message"]
+
+
+def test_5084_restored_text_cannot_move_pending_reply(origins):
+    t, create, restart = origins
+    store, rec = create()
+    assert restart().watch()[0]["poll"]["surfaced"] == ["oq-current"]
+    t.inbox.append(dict(role="user", runId="owner", text="Ref: oq-current yes"))
+    assert restart().watch()[0]["inbox"]["retryable"]
+    original = rec["brief"]["criteria"]
+    rec["brief"]["criteria"] = "Check the second canary first."
+    store.save(rec)
+    t.deliver(rec)
+    assert restart().poll()[0]["origin_visible"] == ["oq-current"]
+    rec["brief"]["criteria"] = original
+    rec["t3_thread_id"] = "mcp:other"
+    store.save(rec)
+    t.deliver(rec)
+    assert restart().watch()[0]["poll"]["route_conflicts"] == ["oq-current"]
+    assert len(t.replies) == len(t.surfaces) == 1
+    assert store.lookup("oq-current")["receipt"]["state"] == "OPEN"
+    store.transition("oq-current", "WITHDRAWN", "synthetic")
+    restart().poll()
+    assert t.unpins == ["oq-current"]
+
+
+def test_5084_unproven_later_copy_cannot_narrow_choices(rolling_inbox):
+    import hashlib
+
+    b = rolling_inbox
+    b.append(50, role="system")
+    b.rows.append(dict(role="assistant", runId="other", text="another question"))
+    state = watch.load_state(b.path)
+    state["entries"]["oq-other"] = dict(
+        state["entries"]["oq-test"], receipt_id="oq-other",
+        message_digest=hashlib.sha256(b"another question\n").hexdigest())
+    watch.save_state(b.path, state)
+    b.tick()  # The first question fell outside the baseline.
+    b.append(role="user")
+    b.rows.append(dict(b.rows[0], runId="echo"))
+    assert not b.tick()["ok"] and not b.attempts and not b.notifier.surfaces
+    # The wider read recovers both posts before the reply.
+    assert b.tick()["disambiguated"] and not b.attempts
+
+
+def test_5084_early_refs_cannot_redirect_or_block_later_reply(origins):
+    t, create, restart = origins
+    _, old = create("oq-older", "mcp:missing")
+    _, rec = create()
+    show = t.deliver(rec)
+    restart().watch()
+    t.inbox.append(dict(role="user", runId="early", text="Ref: oq-current yes"))
+    t.inbox.append(dict(role="user", runId="mixed", text="oq-older or oq-current?"))
+    show["thread"]["pinned"] = False
+    t.deliver(old)
+    restart().poll()
+    t.inbox.append(dict(role="user", runId="later", text="Ref: oq-current no"))
+    out, rc = restart().watch()
+    assert rc == 0 and not out["inbox"]["disambiguated"]
+    assert t.replies == [["mcp:visible", "Ref: oq-current no"]]
+
+
+@pytest.mark.parametrize("answer", ["Approve criteria", "Approve #42", "PR #77 yes"])
+def test_5084_first_intake_before_fallback(origins, answer):
+    t, create, restart = origins
+    older, old = create("oq-older", "mcp:missing")
+    current, rec = create()
+    show = t.deliver(rec)
+    first, _ = restart().watch()
+    assert first["poll"]["surfaced"] == ["oq-older"]
+    assert first["poll"]["origin_visible"] == ["oq-current"]
+    t.inbox.append(dict(role="user", runId="owner", text=answer))
+    show["thread"]["pinned"] = False
+    t.deliver(old)
+    out, rc = restart().watch()
+    assert out["poll"]["surfaced"] == ["oq-current"]
+    assert t.replies == [["mcp:missing", answer]]
+    assert rc == 0 and not out["inbox"]["disambiguated"] and not out["inbox"]["retryable"]
+    assert older.lookup("oq-older")["receipt"]["state"] == "ANSWERED"
+    assert current.lookup("oq-current")["receipt"]["state"] == "OPEN"
+    t.inbox.append(dict(role="user", runId="later", text="Yes"))
+    assert restart().watch()[0]["inbox"]["routed"]
+    assert t.replies == [["mcp:missing", answer], ["mcp:visible", "Yes"]]
+
+
+@pytest.mark.parametrize("failed_fallback", [False, True])
+@pytest.mark.parametrize("retired", [False, True])
+def test_5084_loss_does_not_swallow_pending_plain_reply(origins, failed_fallback, retired):
+    t, create, restart = origins
+    older, old = create("oq-older", "mcp:missing")
+    current, rec = create()
+    if retired:
+        assert restart().watch()[0]["poll"]["surfaced"] == ["oq-current", "oq-older"]
+        rec["brief"]["criteria"] = "Require a second canary before rollout."
+        current.save(rec)
+    show = t.deliver(rec)
+    assert restart().watch()[0]["poll"]["origin_visible"] == ["oq-current"]
+    t.inbox.append(dict(role="user", runId="owner", text="Approve criteria"))
+    assert restart().watch()[0]["inbox"]["retryable"]
+    show["thread"]["pinned"] = False
+    if failed_fallback:
+        surface = t.surface
+        t.surface = lambda *a, **kw: {"ok": False, "error": "temporary"}
+        assert not restart().poll()[0]["surfaced"]
+        t.surface = surface
+    t.deliver(old)
+    out, _ = restart().watch()
+    assert out["poll"]["surfaced"] == ["oq-current"]
+    assert t.replies == [["mcp:missing", "Approve criteria"]] * 2
+    assert older.lookup("oq-older")["receipt"]["state"] == "ANSWERED"
+    t.inbox.append(dict(role="user", runId="new", text="Yes"))
+    assert restart().watch()[0]["inbox"]["routed"]
+    assert t.replies[-1] == ["mcp:visible", "Yes"]
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_5084_unrelated_revision_keeps_bound_answer(origins, visible):
+    t, create, restart = origins
+    older, old = create("oq-older", "mcp:missing")
+    current, rec = create()
+    rec.update(issue_ref="org/app#43", pr_number=78)
+    current.save(rec)
+    assert restart().watch()[0]["poll"]["surfaced"] == ["oq-current", "oq-older"]
+    t.inbox.append(dict(role="user", runId="owner", text="Approve #42"))
+    assert restart().watch()[0]["inbox"]["retryable"]
+    rec["brief"]["criteria"] = "Require a second canary before rollout."
+    current.save(rec)
+    if visible:
+        t.deliver(rec)
+    t.deliver(old)
+    assert restart().watch()[0]["inbox"]["routed"]
+    assert t.replies == [["mcp:missing", "Approve #42"]] * 2
+    assert older.lookup("oq-older")["receipt"]["state"] == "ANSWERED"
+    assert current.lookup("oq-current")["receipt"]["state"] == "OPEN"
+
+
+def test_5084_changed_text_only_brief_requires_correction(origins):
+    t, create, restart = origins
+    store, rec = create()
+    del rec["brief"]
+    store.save(rec)
+    assert restart().poll()[0]["surfaced"] == ["oq-current"]
+    assert restart().poll()[0]["deduped"] == ["oq-current"]
+    rec["brief_text"] = "Require a second canary before rollout."
+    store.save(rec)
+    assert not restart().reply("oq-current", "Yes")[0]["sent"] and not t.replies
+    assert restart().poll()[0]["surfaced"] == ["oq-current"]
+    assert rec["brief_text"] in t.surfaces[-1]["message"]
+
+
+def test_5084_multiline_title_does_not_split_submitted_body(origins):
+    t, create, restart = origins
+    store, rec = create()
+    rec["brief"]["title"] = "Pick the rollout order.\n\nWhich cells first?"
+    assert not qt.lint_brief(rec["brief"])
+    store.save(rec)
+    assert restart().poll()[0]["surfaced"] == ["oq-current"]
+    assert restart().poll()[0]["deduped"] == ["oq-current"]
+    assert len(t.surfaces) == 1
+
+
+@pytest.mark.parametrize("retired", [False, True])
+@pytest.mark.parametrize("history", [0, 510])
+def test_5084_new_fallback_does_not_change_queued_clarification(origins, retired, history):
+    t, create, restart = origins
+    t.inbox.extend(dict(role="system", runId=str(i), text=str(i)) for i in range(history))
+    create("oq-first", "mcp:first")
+    create("oq-second", "mcp:second")
+    current, rec = create()
+    if retired:
+        assert len(restart().watch()[0]["poll"]["surfaced"]) == 3
+        rec["brief"]["criteria"] = "Require a second canary before rollout."
+        current.save(rec)
+    show = t.deliver(rec)
+    assert restart().watch()[0]["poll"]["origin_visible"] == ["oq-current"]
+    t.inbox.append(dict(role="user", runId="owner", text="Approve criteria"))
+    surface = t.surface
+    t.surface = lambda *a, **kw: {"ok": False, "error": "temporary"}
+    assert restart().watch()[0]["inbox"]["retryable"][0]["reason"] == "disambiguation-send-failed"
+    show["thread"]["pinned"] = False
+    assert not restart().poll()[0]["surfaced"]
+    t.surface = surface
+    out, _ = restart().watch()
+    assert out["poll"]["surfaced"] == ["oq-current"]
+    assert out["inbox"]["disambiguated"] and not t.replies
+    notice = t.surfaces[-1]["message"]
+    assert "oq-first" in notice and "oq-second" in notice and "oq-current" not in notice
+
+
 def test_5015_watch_abstained_log_redacts_detail(tmp_path, monkeypatch):
     log_path = tmp_path / "abstain.log"
     state_file = tmp_path / "state.json"
@@ -2399,3 +3006,699 @@ def test_5015_watch_abstained_log_redacts_detail(tmp_path, monkeypatch):
     assert "<url>" in row["error_summary"]
     assert "<token>" in row["error_summary"]
     assert "<id>" in row["error_summary"]
+
+
+@pytest.fixture
+def sparse_history(rolling_inbox):
+    """Reproduce a full CLI checkpoint and six placements of the same run marker."""
+    b = rolling_inbox
+    b.append(493)
+    for i in range(6):
+        b.rows.append(dict(role="assistant", runId="stream", text=f"line-{i}"))
+    b.rows.insert(480, b.rows.pop(0))
+    b.items = 36404
+    assert b.tick()["initialized"]
+    state = watch.load_state(b.path)
+    state["inbox_recovery"] = "inbox"
+    watch.save_state(b.path, state)
+    assert b.tick()["ok"]
+    cursor = b.cursor()
+    assert cursor["minimum_position"] == 500 and cursor["position"] is None
+    b.append(132)
+    for i in range(2):
+        b.rows[500+i].update(runId="stream")
+    b.items += 1127
+    assert sum(all(m["runId"] == "stream" for m in b.rows[i:i+3]) for i in range(132, 630)) == 6
+    assert not b.tick()["ok"]
+    assert b.tick()["error"] == "inbox history gap" and b.cursor() == cursor
+
+    b.pages = []
+    b.history = [
+        dict(position=36404 + (i-500)*8, sourceThreadId="inbox", visibility="local",
+             itemId=f"item-{i}", messageId=f"msg-{i}", type="assistant_message",
+             createdBy="agent", creationSource="provider", runId=m["runId"],
+             status="completed", text=m["text"], textTruncated=False)
+        for i, m in enumerate(b.rows)
+    ]
+
+    def human(i, text="Ref: oq-test accept", **changes):
+        row = b.history[i]
+        row.update(type="user_message", text=text, createdBy="user", creationSource="web")
+        row.update(changes)
+
+    def page(name, args):
+        assert name == "t3_thread_read" and args["view"] == "messages"
+        assert args["threadId"] == "inbox" and 0 < args["limit"] <= 100
+        b.pages.append(args)
+        limit = min(args["limit"], getattr(b, "page_size", 100))
+        before = args.get("beforePosition")
+        if before is None:
+            rows = [m for m in b.history if m["position"] > args["afterPosition"]][:limit]
+        else:
+            rows = [m for m in b.history if m["position"] < before][-limit:]
+        return dict(thread=dict(threadId="inbox", itemCount=b.items), items=rows,
+                    nextPosition=rows[-1]["position"] if rows else None,
+                    hasMore=bool(rows and rows[-1] != b.history[-1]))
+
+    def native(log=None):
+        notifier = watch.MacT3Notifier(env={}, mac_thread_id="inbox", mcp_call=b.read)
+        watcher = watch.OwnerQuestionWatcher(store=None, qt=None, state_file=b.path, host="test",
+                                             notifier=notifier, env={}, runner=lambda *a, **kw: pytest.fail("CLI"))
+        watcher.reply = b.reply
+        if log:
+            watcher._reconcile = lambda **kw: {"ok": True}
+            return watcher.watch(log_file=str(log))[0]["inbox"]
+        return watcher.ingest_inbox_replies()
+
+    b.human, b.native, b.read = human, native, page
+    return b
+
+
+def test_5083_sparse_history_recovers_only_ordered_human_answers(sparse_history):
+    b = sparse_history
+    b.human(500, "unrelated chat")
+    b.human(501, createdBy="agent", creationSource="mcp")
+    b.human(502, senderThreadId="other")
+    b.human(503, "Ref: oq-stale reject")
+    b.human(504, "what happened in #123?")
+    b.human(505, "Ref: oq-test first")
+    b.human(630, "Ref: oq-test last", creationSource="mobile")
+    assert not b.native()["ok"] and b.attempts == [("oq-test", "Ref: oq-test first")]
+    assert not b.native()["ok"] and len(b.attempts) == 1
+    assert b.native()["ok"] and b.native()["ok"]
+    assert b.attempts == [("oq-test", "Ref: oq-test first"), ("oq-test", "Ref: oq-test last")]
+    assert len(b.pages) <= 5
+    assert "unrelated chat" not in Path(b.path).read_text()
+
+
+@pytest.fixture
+def corrected_history(sparse_history):
+    import hashlib
+
+    b = sparse_history
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"].update(corrected=True, mac_thread_id="inbox",
+                                       message_digest=hashlib.sha256(b"new post\n").hexdigest())
+    watch.save_state(b.path, state)
+    b.human(570, "new post", createdBy="agent", creationSource="mcp")
+    b.human(600, "Ref: oq-test valid")
+    return b
+
+
+@pytest.mark.parametrize("automation", [False, True])
+def test_5083_correction_across_native_pages(corrected_history, automation):
+    b = corrected_history
+    if automation:
+        b.human(501, "Ref: oq-test automation", createdBy="agent", creationSource="mcp")
+    for index in (549, 599):
+        assert b.native()["error"] == "inbox recovery pending"
+        assert b.cursor()["timeline"]["itemId"] == b.history[index]["itemId"]
+        assert not b.attempts
+    for _ in range(2):
+        assert b.native()["ok"]
+        assert b.attempts == [("oq-test", "Ref: oq-test valid")]
+
+
+@pytest.mark.parametrize("author, error", [
+    ({}, "inbox history gap"),
+    ({"createdBy": None}, "inbox history page unverified"),
+    ({"creationSource": None}, "inbox history page unverified"),
+])
+def test_5083_unseen_correction_preserves_possible_reply(corrected_history, author, error):
+    b = corrected_history
+    b.human(501, "Ref: oq-test early", **author)
+    before = b.cursor()
+    for _ in range(2):
+        assert b.native()["error"] == error
+        assert b.cursor() == before and not b.attempts
+
+
+@pytest.mark.parametrize("damage", [
+    "ambiguous", "different-cut", "foreign-thread", "missing-author", "truncated",
+    "duplicate", "out-of-order", "bad-position", "bad-next", "regressed", "timeout",
+])
+def test_5083_unverified_page_has_no_effects(sparse_history, damage):
+    b = sparse_history
+    b.human(501)
+    before = b.cursor()
+    read = b.read
+
+    def damaged(name, args):
+        page = read(name, args)
+        rows = page["items"]
+        if "beforePosition" in args:
+            if damage == "ambiguous":
+                rows[-2]["text"] = rows[-1]["text"]
+            if damage == "different-cut":
+                rows[-1]["text"] = "changed"
+        else:
+            if damage == "timeout":
+                raise TimeoutError("private-marker")
+            if damage == "foreign-thread":
+                page["thread"]["threadId"] = "other"
+            if damage == "missing-author":
+                rows[2]["createdBy"] = None
+            if damage == "truncated":
+                rows[2]["textTruncated"] = True
+            if damage == "duplicate":
+                rows[-1]["messageId"] = rows[2]["messageId"]
+            if damage == "out-of-order":
+                rows[-3], rows[-2] = rows[-2], rows[-3]
+            if damage == "bad-position":
+                rows[-2]["position"] = True
+            if damage == "bad-next":
+                page["nextPosition"] += 1
+            if damage == "regressed":
+                page["thread"]["itemCount"] -= 1
+        return page
+
+    b.read = damaged
+    result = b.native()
+    assert not result["ok"] and result["error"] and "private-marker" not in str(result)
+    assert b.cursor() == before and not b.attempts
+    assert len(b.pages) <= 2
+
+
+@pytest.mark.parametrize("changed", [None, "target", "author", "id", "text", "offline"])
+def test_5083_failed_send_blocks_later_replies(sparse_history, changed):
+    b = sparse_history
+    b.human(501, "Ref: oq-test first")
+    b.human(502, "Ref: oq-test second")
+    b.fail = True
+    assert b.native()["retryable"] and len(b.attempts) == 1
+    b.fail = False
+    cursor = b.cursor()
+    if changed == "target":
+        state = watch.load_state(b.path)
+        state["entries"]["oq-test"]["status"] = "cleared"
+        watch.save_state(b.path, state)
+        assert b.native()["ignored"][0]["reason"] == "reply-target-changed"
+        assert len(b.attempts) == 1
+    elif changed:
+        if changed == "offline":
+            b.read = None
+        elif changed == "text":
+            b.history[501]["text"] = "Ref: oq-test changed"
+        elif changed == "id":
+            b.history[501]["itemId"] = "different"
+        else:
+            b.history[501]["createdBy"] = "agent"
+        result = b.native()
+        assert not result["ok"] and b.cursor() == cursor and len(b.attempts) == 1
+    else:
+        assert not b.native()["ok"]
+        assert [msg for _, msg in b.attempts] == ["Ref: oq-test first"] * 2 + ["Ref: oq-test second"]
+        assert not b.cursor()["retry_routes"]
+
+
+def test_5083_short_pages_withdrawal_and_steady_reply(sparse_history, tmp_path):
+    b = sparse_history
+    state = watch.load_state(b.path)
+    state["entries"]["oq-old"] = dict(managed_by=watch.MANAGED_BY, status="cleared",
+                                      pending_inbox_clear=True)
+    watch.save_state(b.path, state)
+    b.page_size = 12
+    b.human(510, "unrelated chat")
+    b.human(530, visibility="inherited")
+    b.human(550, visibility="synthetic")
+    b.human(570, sourceThreadId="other")
+    b.human(605, "late chat")
+    log = tmp_path / "internal.log"
+    for _ in range(11):
+        assert not b.native(log)["ok"]
+        state = watch.load_state(b.path)
+        assert state["last_inbox"]["status"] == "failed"
+        assert state["entries"]["oq-old"]["inbox_clear_before"] == b.items
+    b.history.append(dict(b.history[-1], position=b.items, itemId="fresh", messageId="fresh-id"))
+    b.items += 1
+    b.human(-1, "accept")
+    b.page_size = 20
+    assert b.native(log)["ok"]
+    assert b.attempts == [("oq-test", "accept")]
+    state = watch.load_state(b.path)
+    assert state["last_inbox"]["status"] == "ok"
+    assert "pending_inbox_clear" not in state["entries"]["oq-old"]
+    assert "unrelated chat" not in log.read_text()
+    assert sum(json.loads(line)["unaddressed_history"] for line in log.read_text().splitlines()) == 2
+
+
+def test_5083_default_config_only_reads_with_one_deadline(sparse_history, monkeypatch):
+    b = sparse_history
+    keys = Path(watch._keys_env_path())
+    keys.parent.mkdir(parents=True)
+    keys.write_text("T3_MCP_URL=http://localhost/test\nT3_MCP_BEARER_TOKEN=synthetic\n")
+    notifier = watch.MacT3Notifier(env={}, mac_thread_id="inbox")
+    watcher = watch.OwnerQuestionWatcher(store=None, qt=qt, state_file=b.path, host="test",
+                                         notifier=notifier, env={})
+    assert watcher._history_reader() is None
+    watcher.state_file = watch._default_state_file()
+    watch.save_state(watcher.state_file, watch.load_state(b.path))
+    deadlines = []
+
+    def call(url, token, name, args, *, deadline):
+        assert (url, token) == ("http://localhost/test", "synthetic")
+        deadlines.append(deadline)
+        return b.read(name, args)
+
+    monkeypatch.setattr(qt, "_t3_mcp_tool_call", call)
+    start = watch.time.monotonic()
+    assert not watcher.ingest_inbox_replies()["ok"]
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert start < deadlines[0] <= watch.time.monotonic() + 15
+    assert not notifier._mcp_available()
+    watcher.env["T3_MCP_URL"] = ""
+    assert watcher._history_reader() is None
+
+
+def test_5083_streaming_assistant_can_finish_at_native_boundary(sparse_history):
+    b = sparse_history
+    b.history[-1].update(status="running", text="in progress")
+    assert not b.native()["ok"] and not b.native()["ok"] and b.native()["ok"]
+    b.history[-1].update(status="completed", text="now done")
+    b.history.append(dict(b.history[-1], position=b.items, itemId="next", messageId="next-id"))
+    b.items += 1
+    b.human(-1, "accept")
+    assert b.native()["ok"] and b.attempts == [("oq-test", "accept")]
+
+
+@pytest.mark.parametrize("damage", ["itemId", "messageId", "continuation", "source"])
+def test_5083_page_continuity_before_any_delivery(sparse_history, damage):
+    b = sparse_history
+    b.human(501)
+    b.human(551)
+    assert not b.native()["ok"]
+    cursor = b.cursor()
+    if damage == "continuation":
+        del b.history[550:]
+    elif damage == "source":
+        b.human(552, creationSource="invalid")
+    else:
+        b.history[551][damage] = b.history[501][damage]
+    assert not b.native()["ok"] and b.cursor() == cursor and len(b.attempts) == 1
+
+
+def test_5083_early_reply_before_later_page_post(sparse_history):
+    import hashlib
+
+    b = sparse_history
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"].update(mac_thread_id="inbox", first_post_after=36404,
+                                          message_digest=hashlib.sha256(b"new post\n").hexdigest())
+    watch.save_state(b.path, state)
+    b.human(551, "Ref: oq-test early")
+    b.human(570, "new post", createdBy="agent", creationSource="mcp")
+    b.human(600, "Ref: oq-test valid")
+    assert not b.native()["ok"]
+    assert b.native()["ignored"][0]["reason"] == "before-submitted-post"
+    assert b.native()["ok"] and b.attempts == [("oq-test", "Ref: oq-test valid")]
+
+
+def test_5083_beyond_cli_window_with_restart_and_deadline(sparse_history, monkeypatch):
+    b = sparse_history
+    for i in range(500):
+        b.history.append(dict(b.history[-1], position=b.items, itemId=f"extra-{i}",
+                              messageId=f"extra-message-{i}"))
+        b.items += 1
+    b.human(500, "Ref: oq-test first")
+    b.human(-1, "Ref: oq-test last")
+    before = b.cursor()
+    with monkeypatch.context() as patch:
+        ticks = iter((0, 0, 14, 14, 16))
+        patch.setattr(watch.time, "monotonic", lambda: next(ticks))
+        assert not b.native()["ok"]
+    assert len(b.pages) == 2 and b.cursor() == before and not b.attempts
+    for _ in range(12):
+        assert not b.native()["ok"]
+    assert b.native()["ok"]
+    assert len(b.pages) == 16
+    assert b.attempts == [("oq-test", "Ref: oq-test first"), ("oq-test", "Ref: oq-test last")]
+    assert len(b.cursor()["timeline"]["recent"]) == 500
+
+
+@pytest.mark.parametrize("loss", ["bridge", "replaced", "short-retry", "changed"])
+def test_5083_observed_backlog_cannot_disappear(sparse_history, loss):
+    b = sparse_history
+    b.human(550, "Ref: oq-test lost")
+    if loss == "bridge":
+        read = b.read
+
+        def hide_new(name, args):
+            page = read(name, args)
+            if "beforePosition" in args:
+                del b.history[500:]
+            return page
+
+        b.read = hide_new
+    elif loss == "replaced":
+        assert not b.native()["ok"]
+        del b.history[550:]
+        for i in range(51):
+            b.history.append(dict(b.history[-1], itemId=f"a-{i}", messageId=f"b-{i}", position=b.items))
+            b.items += 1
+        b.human(550, "Ref: oq-test new")
+    else:
+        b.human(501)
+        b.human(520, "Ref: oq-test lost")
+        b.fail = True
+        assert b.native()["retryable"]
+        b.fail = False
+        b.page_size = 3
+        assert not b.native()["ok"]
+        if loss == "short-retry":
+            del b.history[505:]
+        else:
+            b.history[505]["messageId"] = "different"
+    before = b.cursor()
+    attempts = b.attempts.copy()
+    assert not b.native()["ok"] and b.cursor() == before and b.attempts == attempts
+
+
+@pytest.mark.parametrize("ref", ["oq-test-", "oq-a--", "oq-test.", "oq-missing"])
+def test_5083_history_requires_exact_receipt(sparse_history, ref):
+    b = sparse_history
+    b.human(502, f"Ref: {ref} accept")
+    b.human(503, f"Ref: {ref} or oq-test reject")
+    assert not b.native()["ok"] and not b.attempts
+
+
+def test_5083_completed_sparse_range_cannot_sprout_replies(sparse_history):
+    b = sparse_history
+    assert not b.native()["ok"] and not b.native()["ok"] and b.native()["ok"]
+    b.items += 10
+    assert b.native()["ok"]
+    before = b.cursor()
+    b.history.append(dict(b.history[-1], position=b.items - 1, itemId="late", messageId="late-message"))
+    b.human(-1, "unrelated chat")
+    assert not b.native()["ok"] and b.cursor() == before and not b.attempts
+
+
+def test_5083_promise_past_last_position_cannot_commit(sparse_history):
+    b = sparse_history
+    del b.history[502:]
+    b.human(501)
+    b.history[-1]["position"] = b.items - 1
+    read = b.read
+
+    def impossible(name, args):
+        page = read(name, args)
+        if "afterPosition" in args:
+            page["hasMore"] = True
+        return page
+
+    b.read = impossible
+    before = b.cursor()
+    assert not b.native()["ok"] and not b.attempts and b.cursor() == before
+    b.read = read
+    assert b.native()["ok"] and len(b.attempts) == 1
+
+
+def test_5084_origin_format_brief_and_whitespace_match(tmp_path):
+    remote = _bare_remote(tmp_path)
+    origin = qt.ReceiptStore(root=str(tmp_path / "origin"), remote=str(remote), host="pi-cell-3")
+    rec = origin.create(dict(_routing_gate(), t3_thread_id="thr-5084-a", origin_thread_id="thr-5084-a"))
+    rid = rec["receipt_id"]
+    brief = _mixed_criteria()
+    sub = qt.submit_brief(brief, receipt_id=rid, store=origin, prototype_shown=True,
+                          t3_client=type("Offline", (), {"context": lambda self: {}})())
+    assert not sub["refused"], sub
+    full_rec = origin.lookup(rid)["receipt"]
+    formatted = qt.format_brief(brief, receipt_id=rid, banner=full_rec.get("banner")).replace("\n", "\r\n") + "   \n\n\n"
+    future = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    links = [{"environmentId": "env-1", "status": "reachable", "access": "full-access", "expiresAt": future}]
+
+    def fake_runner(argv, timeout=15.0):
+        if argv[1:4] == ["environment", "list", "--json"]:
+            return 0, json.dumps(links), ""
+        if argv[:4] == ["cmux", "vm", "list", "--json"]:
+            return 0, json.dumps({"vms": [{"id": "vm-1", "displayName": "pi-cell-3"}]}), ""
+        if argv[:3] == ["cmux", "vm", "list"]:
+            return 1, "", "use json"
+        return 0, json.dumps({
+            "threadId": "thr-5084-a",
+            "thread": {
+                "threadId": "thr-5084-a", "pinned": True, "snoozed": False,
+                "archived": False, "settled": False, "readOnly": False,
+                "parentThreadId": None, "relationshipToParent": None,
+                "link": "[Q](t3-thread://v2/env-1/thr-5084-a)",
+            },
+            "messages": [{"role": "assistant", "text": "[10:00 AM] " + formatted}],
+        }), ""
+
+    notifier = FakeNotifier()
+    watcher, _mac, _sf = _mac_watcher(remote, tmp_path, notifier, cmux_bin="cmux")
+    watcher.notifier.t3_bin = "t3"
+    watcher.runner = fake_runner
+    assert rid in watcher._visible_origins({rid: full_rec})
+
+    # Quoted copy must NOT count as visible origin delivery.
+    def quote_runner(argv, timeout=15.0):
+        rc, out, err = fake_runner(argv, timeout=timeout)
+        if "thread" in argv and "show" in argv:
+            d = json.loads(out)
+            d["messages"][0]["text"] = "> " + formatted.replace("\r\n", "\n> ")
+            return 0, json.dumps(d), ""
+        return rc, out, err
+
+    watcher.runner = quote_runner
+    assert rid not in watcher._visible_origins({rid: full_rec})
+
+
+def test_5084_settling_grace_defers_reachable_but_surfaces_unlinked_immediately(tmp_path):
+    remote = _bare_remote(tmp_path)
+    origin = qt.ReceiptStore(root=str(tmp_path / "origin"), remote=str(remote), host="pi-cell-3")
+    rec = origin.create(dict(_routing_gate(), t3_thread_id="thr-5084-g", origin_thread_id="thr-5084-g"))
+    rid = rec["receipt_id"]
+    sub = qt.submit_brief(_mixed_criteria(), receipt_id=rid, store=origin, prototype_shown=True,
+                          t3_client=type("Offline", (), {"context": lambda self: {}})())
+    assert not sub["refused"], sub
+    future = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    links = [{"environmentId": "env-1", "status": "reachable", "access": "full-access", "expiresAt": future}]
+
+    def make_runner(*, active_run, status):
+        def _run(argv, timeout=15.0):
+            if argv[1:4] == ["environment", "list", "--json"]:
+                return 0, json.dumps(links), ""
+            if argv[:4] == ["cmux", "vm", "list", "--json"]:
+                return 0, json.dumps({"vms": [{"id": "vm-1", "displayName": "pi-cell-3"}]}), ""
+            if argv[:3] == ["cmux", "vm", "list"]:
+                return 1, "", "use json"
+            return 0, json.dumps({
+                "threadId": "thr-5084-g",
+                "thread": {
+                    "threadId": "thr-5084-g", "pinned": True, "snoozed": False,
+                    "archived": False, "settled": False, "readOnly": False,
+                    "status": status, "activeRunId": active_run,
+                    "parentThreadId": None, "relationshipToParent": None,
+                    "link": "[Q](t3-thread://v2/env-1/thr-5084-g)",
+                },
+                "messages": [{"role": "assistant", "text": "still working"}],
+            }), ""
+        return _run
+
+    notifier = FakeNotifier()
+    watcher, _mac, _sf = _mac_watcher(remote, tmp_path, notifier, cmux_bin="cmux")
+    watcher.notifier.t3_bin = "t3"
+    watcher.runner = make_runner(active_run="run-live", status="running")
+    watcher.env["OWNER_QUESTION_WATCH_ORIGIN_SETTLE_S"] = "90"
+    out1, rc1 = watcher.poll()
+    assert rc1 == 0 and rid in out1["deferred_settling"] and not notifier.surfaces
+
+    # Completed origin turn without brief MUST surface immediately (no 90s stall).
+    watcher.runner = make_runner(active_run=None, status="completed")
+    out_done, rc_done = watcher.poll()
+    assert rc_done == 0 and out_done["surfaced"] == [rid] and len(notifier.surfaces) == 1
+
+    # Grace disabled on active turn -> surfaces immediately.
+    notifier2 = FakeNotifier()
+    watcher2, _m2, _sf2 = _mac_watcher(remote, tmp_path / "g0", notifier2, cmux_bin="cmux")
+    watcher2.notifier.t3_bin = "t3"
+    watcher2.runner = make_runner(active_run="run-live", status="running")
+    watcher2.env["OWNER_QUESTION_WATCH_ORIGIN_SETTLE_S"] = "0"
+    out2, rc2 = watcher2.poll()
+    assert rc2 == 0 and out2["surfaced"] == [rid] and len(notifier2.surfaces) == 1
+
+    # Unreachable cell surfaces immediately even with grace=90.
+    notifier3 = FakeNotifier()
+    watcher3, _m3, _sf3 = _mac_watcher(remote, tmp_path / "u", notifier3, cmux_bin="cmux")
+    watcher3.notifier.t3_bin = "t3"
+    watcher3.env["OWNER_QUESTION_WATCH_ORIGIN_SETTLE_S"] = "90"
+    watcher3.runner = lambda argv, timeout=15.0: (0, "[]", "")
+    out3, rc3 = watcher3.poll()
+    assert rc3 == 0 and out3["surfaced"] == [rid] and len(notifier3.surfaces) == 1
+
+
+def test_5084_timeout_after_delivery_reconciles_without_duplicate(tmp_path):
+    remote = _bare_remote(tmp_path)
+    origin = qt.ReceiptStore(root=str(tmp_path / "origin"), remote=str(remote), host="pi-cell-3")
+    rec = origin.create(dict(_routing_gate(), origin_thread_id="thr-5084-t"))
+    rid = rec["receipt_id"]
+    sub = qt.submit_brief(_mixed_criteria(), receipt_id=rid, store=origin, prototype_shown=True,
+                          t3_client=type("Offline", (), {"context": lambda self: {}})())
+    assert not sub["refused"], sub
+    full_rec = origin.lookup(rid)["receipt"]
+    msg = watch.build_mac_question_message(full_rec, current_host="mac", qt=qt)
+
+    calls = {"surface": 0, "show_mode": "present"}
+
+    class TimeoutOnceNotifier(FakeNotifier):
+        t3_bin = "t3"
+
+        def surface(self, receipt, message, **kw):
+            calls["surface"] += 1
+            return {"ok": False, "surfaced": False, "error": "t3 thread send failed rc=124: timeout"}
+
+    notifier = TimeoutOnceNotifier(mac_thread_id="mac-inbox")
+    watcher, _mac, state_file = _mac_watcher(remote, tmp_path, notifier, cmux_bin="cmux")
+
+    def fake_runner(argv, timeout=15.0):
+        if "show" in argv:
+            if calls["show_mode"] == "unreadable":
+                return 124, "", "timeout"
+            return 0, json.dumps({
+                "threadId": "mac-inbox",
+                "messages": [{"role": "assistant", "text": msg}],
+            }), ""
+        return 0, "[]", ""
+
+    watcher.runner = fake_runner
+    # Poll 1: send times out with rc=124 -> surface_error
+    out1, rc1 = watcher.poll()
+    assert rc1 == 0 and calls["surface"] == 1
+    assert watch.load_state(str(state_file))["entries"][rid]["status"] == "surface_error"
+
+    # Poll 2a: inbox unreadable -> fail closed, do NOT resend
+    calls["show_mode"] = "unreadable"
+    watcher.poll()
+    assert calls["surface"] == 1
+    assert watch.load_state(str(state_file))["entries"][rid]["status"] == "surface_error"
+
+    # Poll 2b: inbox readable and already contains message -> promote without resend!
+    calls["show_mode"] = "present"
+    out3, rc3 = watcher.poll()
+    assert rc3 == 0 and calls["surface"] == 1
+    entry = watch.load_state(str(state_file))["entries"][rid]
+    assert entry["status"] == "active" and entry["reconciled_after_surface_error"] is True
+    assert rid in out3["surfaced"]
+
+
+def test_5169_webhook_delivery_and_url_validation(tmp_path):
+    assert watch._validate_webhook_url("https://example.com/hook") == "https://example.com/hook"
+    assert watch._validate_webhook_url("http://127.0.0.1:9999/hook") == "http://127.0.0.1:9999/hook"
+    assert watch._validate_webhook_url("http://example.com/hook") is None
+    assert watch._validate_webhook_url("ftp://example.com/hook") is None
+
+    posted = []
+
+    def poster(url, payload, timeout):
+        posted.append((url, payload))
+        return 202, "accepted"
+
+    n = watch.MacT3Notifier(
+        mac_thread_id="mac-fb",
+        webhook_url="https://example.com/webhook/abc",
+        webhook_poster=poster,
+    )
+    res = n.surface({"receipt_id": "oq-wh-1"}, "Hello phone brief")
+    assert res["ok"] is True and res["delivery_mode"] == "webhook"
+    assert len(posted) == 1
+    body = posted[0][1]
+    assert body["event"] == "owner_question_fallback"
+    assert body["receipt_id"] == "oq-wh-1"
+    assert body["replayKey"].startswith("oq-wh-1:")
+    import base64
+    assert base64.b64decode(body["payload_b64"]).decode("utf-8") == "Hello phone brief"
+
+
+def test_5169_parse_structured_reply():
+    brief = {
+        "gate_type": "decision",
+        "options": [
+            {"label": "Keep", "description": "Keep current schedule"},
+            {"label": "Change", "description": "Switch to hourly"},
+        ],
+    }
+    assert watch.parse_structured_reply("A", brief)["option_label"] == "Keep"
+    assert watch.parse_structured_reply("b: ship it", brief)["option_label"] == "Change"
+    assert watch.parse_structured_reply("b: ship it", brief)["note"] == "ship it"
+    assert watch.parse_structured_reply("2", brief)["option_label"] == "Change"
+    assert watch.parse_structured_reply("Option 1 - yes", brief)["option_label"] == "Keep"
+    assert watch.parse_structured_reply("Ref: oq-123 Keep", brief)["option_label"] == "Keep"
+    # Negative controls: prose and out-of-range numbers MUST pass through as None.
+    assert watch.parse_structured_reply("Actually wait a second", brief) is None
+    assert watch.parse_structured_reply("All cells look fine", brief) is None
+    assert watch.parse_structured_reply("9", brief) is None
+    assert watch.parse_structured_reply("C", brief) is None
+
+    crit_brief = {"gate_type": "criteria_check", "criteria": "Error rate < 1%", "validation_plan": "Run canary."}
+    assert watch.parse_structured_reply("Approve criteria", crit_brief)["option_label"] == "Approve criteria"
+    assert watch.parse_structured_reply("Wait, change threshold to 0.5%", crit_brief) is None
+
+
+def test_5169_legacy_inbox_cursor_snapshot_and_drain(tmp_path):
+    remote = _bare_remote(tmp_path)
+    origin = qt.ReceiptStore(root=str(tmp_path / "origin"), remote=str(remote), host="pi-cell-3")
+    rec = origin.create(dict(_routing_gate(), origin_thread_id="thr-leg"))
+    rid = rec["receipt_id"]
+    sub = qt.submit_brief(_mixed_criteria(), receipt_id=rid, store=origin, prototype_shown=True,
+                          t3_client=type("Offline", (), {"context": lambda self: {}})())
+    assert not sub["refused"], sub
+    full_rec = origin.lookup(rid)["receipt"]
+    msg = watch.build_mac_question_message(full_rec, current_host="mac", qt=qt)
+    digest = hashlib.sha256((msg.strip() + "\n").encode()).hexdigest()
+    m0_key = watch._inbox_message_key({"id": "m0", "role": "assistant", "text": msg}, {})
+    m0_anchor = "assistant:" + m0_key
+
+    notifier = FakeNotifier(mac_thread_id="new-fb")
+    watcher, _mac, state_file = _mac_watcher(remote, tmp_path, notifier, cmux_bin="cmux")
+    watcher.notifier.t3_bin = "t3"
+    watcher.env["OWNER_QUESTION_WATCH_LEGACY_INBOX_THREAD_IDS"] = "old-inbox"
+
+    # Seed legacy primary cursor pointing at old-inbox with an active entry bound to old-inbox.
+    state = watch.load_state(str(state_file))
+    state["entries"][rid] = {
+        "receipt_id": rid, "managed_by": watch.MANAGED_BY, "scope": "foreign",
+        "status": "active", "submitted": True, "origin_host": "pi-cell-3",
+        "t3_thread_id": "thr-leg", "group_key": watch.group_key_for(full_rec),
+        "mac_thread_id": "old-inbox", "message": msg, "message_digest": digest,
+        "body_digest": hashlib.sha256(watch._submitted_body(full_rec, qt).encode()).hexdigest(),
+    }
+    state["inbox_cursor"] = {
+        "thread_id": "old-inbox", "initialized_at": "2027-01-01T00:00:00Z",
+        "processed_keys": [m0_key], "through": m0_anchor,
+        "unique": True, "overlap": [m0_anchor],
+        "position": 1, "minimum_position": 1, "item_count": 1, "remaining": 0,
+        "retry_routes": {}, "retry_offsets": {}, "visible_posts": [digest],
+    }
+    watch.save_state(str(state_file), state)
+
+    sent_remote = []
+
+    def fake_runner(argv, timeout=15.0):
+        if "show" in argv and "new-fb" in argv:
+            return 0, json.dumps({"threadId": "new-fb", "thread": {"threadId": "new-fb", "itemCount": 0}, "messages": []}), ""
+        if "show" in argv and "old-inbox" in argv:
+            return 0, json.dumps({
+                "threadId": "old-inbox", "thread": {"threadId": "old-inbox", "itemCount": 2},
+                "messages": [
+                    {"id": "m0", "role": "assistant", "text": msg},
+                    {"id": "m1", "role": "user", "text": "2"},
+                ],
+            }), ""
+        if argv[:4] == ["cmux", "vm", "list", "--json"]:
+            return 0, json.dumps({"vms": [{"id": "vm-1", "displayName": "pi-cell-3"}]}), ""
+        if argv[:3] == ["cmux", "vm", "list"]:
+            return 1, "", "use json"
+        if "send" in argv:
+            sent_remote.append(argv[-1])
+            return 0, "ok", ""
+        return 0, "[]", ""
+
+    watcher.runner = fake_runner
+    res = watcher.ingest_inbox_replies()
+    assert res["ok"] is True, res
+    assert len(res["routed"]) == 1 and res["routed"][0]["receipt_id"] == rid
+    assert sent_remote and "Selected: B" in sent_remote[0] and "Verbatim: 2" in sent_remote[0]
+    after = watch.load_state(str(state_file))
+    assert after["inbox_cursor"]["thread_id"] == "new-fb"
+    assert after["legacy_inbox_cursors"]["old-inbox"]["thread_id"] == "old-inbox"
+

@@ -281,6 +281,7 @@ import json, sys
 print(json.dumps({
     "eligible": False,
     "reason": "t3 CLI binary not found on PATH or in ~/.local/bin",
+    "provider_quota_ok": None, "codex_used_pct": None, "codex_plan_type": None, "codex_resets_at": None,
     "t3_version": "",
     "environment_id": "",
     "connect_reachable": False,
@@ -302,6 +303,7 @@ import json, sys
 print(json.dumps({
     "eligible": False,
     "reason": "failed to create temp directory for probe",
+    "provider_quota_ok": None, "codex_used_pct": None, "codex_plan_type": None, "codex_resets_at": None,
     "t3_version": "",
     "environment_id": "",
     "connect_reachable": False,
@@ -336,7 +338,12 @@ PY
     _codex_bin="$(_t3ld_find_codex 2>/dev/null || printf '')"
   fi
 
-  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" "$_ts_status_file" "$_ts_serve_file" "$_codex_bin" <<'PY'
+  local _quota_home _quota_helper="$_T3LD_HARNESS/../../tools/fleet/codex_rate_limit.py"
+  for _quota_home in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -f "$_quota_helper" ] && break
+    [ -n "$_quota_home" ] && _quota_helper="$_quota_home/.pi/agent/scripts/fleet/codex_rate_limit.py"
+  done
+  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" "$_ts_status_file" "$_ts_serve_file" "$_codex_bin" "$_quota_helper" <<'PY'
 import json, os, subprocess, sys, urllib.parse
 
 prov, t3_home, t3_ver, allow_unconn, status_path, connect_path, ts_status_path, ts_serve_path, codex_bin = sys.argv[1:10]
@@ -464,6 +471,7 @@ if allow_unconn != "1":
 if not provider_enabled:
     reasons.append("provider '%s' is not enabled in %s" % (prov, settings_path))
 
+quota = {}
 provider_auth_ok = True
 if prov == "codex":
     if not codex_bin:
@@ -486,6 +494,24 @@ if prov == "codex":
         except (OSError, subprocess.TimeoutExpired):
             provider_auth_ok = False
             reasons.append("codex login status failed or timed out")
+        helper = sys.argv[10]
+        key_prefixes = (b"API key configured", b"Logged in using an API key",
+                        b"Logged in using API key", b"Logged in using Amazon Bedrock")
+        stored_key = provider_auth_ok and any(
+            line.startswith(key_prefixes) for line in (proc.stdout + b"\n" + proc.stderr).splitlines())
+        if provider_auth_ok and not stored_key and os.path.isfile(helper):
+            try:
+                output = subprocess.check_output(
+                    [sys.executable, helper, "sync"], env=dict(os.environ, CODEX_BIN=codex_bin),
+                    stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+                reading = json.loads(output)
+                if isinstance(reading, dict):
+                    quota = reading
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass  # Older clients can authenticate without reporting quota.
+            if quota.get("blocked") is True:
+                reasons.append("codex-rate-limited (manual hold)" if quota.get("source") == "manual"
+                               else "codex-rate-limited")
 
 eligible = (len(reasons) == 0)
 payload = {
@@ -500,6 +526,10 @@ payload = {
     "provider": prov,
     "provider_enabled": provider_enabled,
     "provider_auth_ok": provider_auth_ok,
+    "provider_quota_ok": quota.get("quota_ok"),
+    "codex_used_pct": quota.get("used_pct"),
+    "codex_plan_type": quota.get("plan_type"),
+    "codex_resets_at": quota.get("resets_at"),
 }
 print(json.dumps(payload, sort_keys=True))
 raise SystemExit(0 if eligible else 78)
@@ -730,6 +760,9 @@ PY
 fi
 
 # ── --status ────────────────────────────────────────────────────────────────────────────────
+_T3LD_CHECK="$_T3LD_HARNESS/../t3_completion.py"
+[ -f "$_T3LD_CHECK" ] || _T3LD_CHECK="${AGENT_INFRA_PATH:-}/scripts/t3_completion.py"
+
 if [ "$MODE" = "status" ]; then
   _t3ld_valid_name "$NAME" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid lane name '$NAME'"
   REC="$BG_DIR/$NAME.t3.json"
@@ -755,8 +788,8 @@ PY
   _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp directory"
   SHOW_FILE="$_T3LD_TMP/show.json"
   "$T3_BIN" thread show "$THREAD_ID" --json > "$SHOW_FILE" 2>/dev/null || : > "$SHOW_FILE"
-  python3 - "$REC" "$SHOW_FILE" "$AS_JSON" <<'PY'
-import json, os, sys
+  python3 - "$REC" "$SHOW_FILE" "$AS_JSON" "$_T3LD_CHECK" <<'PY'
+import json, os, subprocess, sys
 
 rec_path, show_path, as_json = sys.argv[1], sys.argv[2], (sys.argv[3] == "1")
 fd = os.open(rec_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -819,11 +852,22 @@ out = {
     "rawStatus": raw_status,
     "error": (show or {}).get("error"),
 }
+# A status probe can consume current proof without creating a review or a new turn.
+# T3 0.1.16 omits pinned when the thread has no pin.
+if norm == "completed" and rec.get("threadCreatedAt") and thread.get("pinned", False) is False:
+    try:
+        check = subprocess.run([sys.executable, sys.argv[4], "status"], text=True,
+                               input=json.dumps([rec, show]), stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=10, check=False)
+        if check.returncode == 0 and check.stdout.strip() == "verified":
+            out["objectiveStatus"] = "verified"
+    except (OSError, subprocess.SubprocessError):
+        pass
 if as_json:
     print(json.dumps(out, sort_keys=True))
 else:
-    print("%s turn=%s objective=unverified threadId=%s branch=%s waiting=%s link=%s" % (
-        out["name"], out["status"], out["threadId"], out["branch"],
+    print("%s turn=%s objective=%s threadId=%s branch=%s waiting=%s link=%s" % (
+        out["name"], out["status"], out["objectiveStatus"], out["threadId"], out["branch"],
         str(out["waitingForInput"]).lower(), out["link"]))
 PY
   exit $?
@@ -832,10 +876,8 @@ fi
 # A completed run is transport state. Only the worker can request a review,
 # and only a matching receipt may release its success reply to a waiting caller.
 _t3ld_wait_reply() {
-  local _check="$_T3LD_HARNESS/../t3_completion.py"
-  [ -f "$_check" ] || _check="${AGENT_INFRA_PATH:-}/scripts/t3_completion.py"
-  [ -f "$_check" ] || _t3ld_refuse 78 "$AS_JSON" "unverified" "objective verifier unavailable"
-  T3CODE_THREAD_ID="$THREAD_ID" python3 "$_check" wait < "$1"
+  [ -f "$_T3LD_CHECK" ] || _t3ld_refuse 78 "$AS_JSON" "unverified" "objective verifier unavailable"
+  T3_COMPLETION_WAIT_THREAD="$THREAD_ID" python3 "$_T3LD_CHECK" wait < "$1"
 }
 
 # ── --send ──────────────────────────────────────────────────────────────────────────────────
@@ -1112,6 +1154,8 @@ PY
   cat >> "$PROMPT_SRC" <<'COMPLETION'
 Before claiming success or settling, run python3 "$AGENT_INFRA_PATH/scripts/t3_completion.py" check
 from the lane checkout. It independently checks the original request and accepted changes.
+When available, include --goal-id ID for Tortoise provenance and --workflow-run ID
+for a specific GitHub Actions run on this commit. Neither proves a broader goal.
 Only relay its verified message once, verbatim. Otherwise treat progress as a checkpoint,
 continue only authorized work on the named gaps and recheck only after evidence changes.
 Never infer approval, reopen decisions or repeat a message. Keep quiet lanes snoozed.
@@ -1216,6 +1260,8 @@ d = {
     "link": link,
     "environmentId": env_id,
     "project": proj,
+    "projectId": th.get("projectId") if th.get("threadId") == tid else None,
+    "threadCreatedAt": th.get("createdAt") if th.get("threadId") == tid else None,
     "base": base,
     "branch": branch,
     "worktreePath": wt_path,

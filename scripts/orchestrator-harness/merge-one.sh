@@ -1094,6 +1094,10 @@ closure_proof_for_merge() {
   if [ ! -f "$proof" ] && [ -n "${AGENT_INFRA_PATH:-}" ]; then
     proof="$AGENT_INFRA_PATH/scripts/lib/closure-proof.py"
   fi
+  if [ ! -f "$proof" ]; then
+    echo "[merge $PR] REFUSED: closure proof validator unavailable." >> "$L.log"
+    return 1
+  fi
   body="$(gh pr view "$PR" --repo "$OR" --json body --jq '.body // ""')" || return 1
   record="$(review_record_file_for_pr)" || record=""
   python3 "$proof" check --pr-body-proof --body-file /dev/fd/3 --record "$record" \

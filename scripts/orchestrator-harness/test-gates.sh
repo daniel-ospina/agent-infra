@@ -379,6 +379,10 @@ if [ "$#" -eq 9 ] && [ "$*" = "pr view 1764 --repo daniel-ospina/agent-infra --j
   echo OPEN
   exit 0
 fi
+if [ "$#" -eq 9 ] && [ "$*" = 'pr view 1764 --repo daniel-ospina/agent-infra --json body --jq .body // ""' ]; then
+  echo 'Maintenance without issue closure'
+  exit 0
+fi
 printf '%s\n' "$*" >> "${GH_SPY:?gh-spy invoked without GH_SPY}"
 exit 1
 GHSPY
@@ -421,7 +425,9 @@ fi
 # which took over the retry/park/invoke block — are part of the driven region. Starting at the
 # `if [ "$MERGE_AUTHORITY" = "rail" ]` line would leave both undefined, every drive would fall
 # through the evidence test with a `command not found`, and the rail would never be invoked.
-{ grep -m1 '^is_num() {' "$MERGE"; grep -m1 '^is_limit() {' "$MERGE"
+{ printf 'SELF=%q\n' "$(cd "$(dirname "$MERGE")" && pwd)"
+  printf '%s\n' 'BR=fix/1764' 'lane_report_gate() { return 6; }'
+  grep -m1 '^is_num() {' "$MERGE"; grep -m1 '^is_limit() {' "$MERGE"
   awk '/^record_at_head\(\) \{/{f=1} f&&/^# ── 1\) fresh-context review/{f=0} f' "$MERGE"; } > "$TMP/railbranch.sh"
 # #1825 — the merge-store fixture. Rail mode only HANDS OFF to the rail when the head already
 # carries a head-bound record; otherwise it mints the evidence first. So every drive that expects
@@ -440,7 +446,7 @@ SEED_HOME="$TMP/seedhome"; mkdir -p "$SEED_HOME"
 if [ -s "$TMP/railbranch.sh" ] && grep -q 'refusing to fall back to a raw gh pr merge' "$TMP/railbranch.sh"; then
   mkdir -p "$TMP/railrepo" "$TMP/railO/state"
   ( MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-    L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=deadbeef; RAIL_TRIES=3; \
+    L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef; RAIL_TRIES=3; \
     . "$TMP/railbranch.sh" ) >/dev/null 2>&1; mrc=$?
   [ "$mrc" = "6" ] && { echo "  ✅ a missing rail EXITS 6 (refusal) with no gh pr merge fallback"; PASS=$((PASS+1)); } \
     || { echo "  ❌ a missing rail exited $mrc, not 6 — the guard is inert or absent"; FAIL=$((FAIL+1)); }
@@ -473,16 +479,16 @@ fi
 mkdir -p "$TMP/railrepo/scripts" "$TMP/railO/state"
 printf '#!/bin/bash\nexit 1\n' > "$TMP/railrepo/scripts/admin-merge.sh"   # a rail that REFUSES
 chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
-seed_record "$SEED_HOME" 1764 bbbb2222
-printf '%s %s\n' bbbb2222 3 > "$TMP/railO/state/railcount-1764"
-printf '%s\n' aaaa1111  > "$TMP/railO/state/parked-1764"                  # a STALE park, older head
+seed_record "$SEED_HOME" 1764 bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222
+printf '%s %s\n' bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222 3 > "$TMP/railO/state/railcount-1764"
+printf '%s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111  > "$TMP/railO/state/parked-1764"                  # a STALE park, older head
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; prc=$?
 _parked="$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)"
-[ "$prc" = "0" ] && [ "$_parked" = "bbbb2222" ] \
+[ "$prc" = "0" ] && [ "$_parked" = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222" ] \
   && { echo "  ✅ the rail park is REFRESHED on a head change (a stale older-head park cannot block it)"; PASS=$((PASS+1)); } \
-  || { echo "  ❌ rail park not refreshed: rc=$prc parked=[$_parked] (expected bbbb2222 — the stale aaaa1111 park survived the cap, so the spawn loop reopens)"; FAIL=$((FAIL+1)); }
+  || { echo "  ❌ rail park not refreshed: rc=$prc parked=[$_parked] (expected bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222 — the stale aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 park survived the cap, so the spawn loop reopens)"; FAIL=$((FAIL+1)); }
 
 # (g2) the rail is ACTUALLY INVOKED with RAIL_TRIES UNSET — the exact line (and only line) the
 # round-5 P1 made unreachable: the worker died `unbound variable` at the cap comparison, so
@@ -499,9 +505,9 @@ printf '%s\n' "\$PWD" "\$*" > "$TMP/railO/rail-argv.txt"
 exit 0
 RAILSTUB
 chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
-seed_record "$SEED_HOME" 1764 cccc3333
+seed_record "$SEED_HOME" 1764 cccc3333cccc3333cccc3333cccc3333cccc3333
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=cccc3333; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=cccc3333cccc3333cccc3333cccc3333cccc3333; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; src2=$?
 [ "$src2" = "0" ] && [ -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ the rail IS invoked with RAIL_TRIES unset (the merge is recorded — rail mode is reachable)"; PASS=$((PASS+1)); } \
@@ -517,10 +523,10 @@ esac
 # same head, the merge marker must be ABSENT. A mutant that swallows the rail's exit status
 # (`} || true; then`) stayed green without this.
 rm -f "$TMP/railO/state/merged-1764.done" "$TMP/railO/state/railcount-1764"
-seed_record "$SEED_HOME" 1764 dddd4444
+seed_record "$SEED_HOME" 1764 dddd4444dddd4444dddd4444dddd4444dddd4444
 printf '#!/bin/bash\nexit 1\n' > "$TMP/railrepo/scripts/admin-merge.sh"; chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=dddd4444; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=dddd4444dddd4444dddd4444dddd4444dddd4444; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1
 [ ! -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ a REFUSING rail records no merge (the success signal is falsifiable, not write-only)"; PASS=$((PASS+1)); } \
@@ -568,7 +574,7 @@ rm -f "$TMP/railO/rail-argv.txt" "$TMP/railO/state/merged-1764.done" "$TMP/railO
       "$TMP/railO/state/parked-1764" "$TMP/railO/state/parkreason-1764"
 NOEV_HOME="$TMP/noevhome"; mkdir -p "$NOEV_HOME"
 ( HOME="$NOEV_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=1111eeee; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=1111eeee1111eeee1111eeee1111eeee1111eeee; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; noevrc=$?
 if [ "$noevrc" = "3" ] && [ ! -f "$TMP/railO/rail-argv.txt" ] && [ ! -f "$TMP/railO/state/merged-1764.done" ]; then
   echo "  ✅ #1825: rail mode with NO head-bound record does NOT run the rail — it falls through to mint the evidence (parks at the missing recorder, exit 3)"
@@ -581,9 +587,9 @@ fi
 # this pair a `record_at_head` that always returned 1 would satisfy the assertion above while
 # breaking rail mode entirely (no agent-infra PR could ever drain — the #1764 deadlock).
 rm -f "$TMP/railO/rail-argv.txt" "$TMP/railO/state/merged-1764.done" "$TMP/railO/state/railcount-1764"
-seed_record "$SEED_HOME" 1764 bbbb2222
+seed_record "$SEED_HOME" 1764 bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; evrc=$?
 [ "$evrc" = "0" ] && [ -f "$TMP/railO/rail-argv.txt" ] && [ -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ #1825 control: with a head-bound record present, rail mode DOES run the rail (the fast path is intact)"; PASS=$((PASS+1)); } \
@@ -599,11 +605,11 @@ exit 0
 RAILSTUB
 chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
 rm -f "$TMP/railO/state/merged-1764.done" "$TMP/railO/rail-argv.txt"
-seed_record "$SEED_HOME" 1764 eeee5555
-printf '%s %s\n' aaaa1111 3 > "$TMP/railO/state/railcount-1764"    # an OLDER head, already AT the cap
-printf '%s\n' aaaa1111 > "$TMP/railO/state/parked-1764"
+seed_record "$SEED_HOME" 1764 eeee5555eeee5555eeee5555eeee5555eeee5555
+printf '%s %s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 3 > "$TMP/railO/state/railcount-1764"    # an OLDER head, already AT the cap
+printf '%s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 > "$TMP/railO/state/parked-1764"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=eeee5555; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=eeee5555eeee5555eeee5555eeee5555eeee5555; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; nhrc=$?
 [ "$nhrc" = "0" ] && [ -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ a NEW head RE-ARMS the head-keyed budget (a stale count cannot park a head the rail never saw)"; PASS=$((PASS+1)); } \
@@ -613,20 +619,20 @@ printf '%s\n' aaaa1111 > "$TMP/railO/state/parked-1764"
 # cap: `[ 3 -ge 99999999999999999999 ]` errors FALSE on bash 3.2 (the shipped /bin/bash), so
 # without the coercion the park never lands and the rail is re-run every cycle — the API burn the
 # cap exists to close.
-seed_record "$SEED_HOME" 1764 aaaa1111
-printf '%s %s\n' aaaa1111 3 > "$TMP/railO/state/railcount-1764"
+seed_record "$SEED_HOME" 1764 aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111
+printf '%s %s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 3 > "$TMP/railO/state/railcount-1764"
 printf '%s\n' zzzz9999 > "$TMP/railO/state/parked-1764"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; RAIL_TRIES=99999999999999999999; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1
-[ "$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)" = "aaaa1111" ] \
+[ "$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)" = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111" ] \
   && { echo "  ✅ a 20-digit RAIL_TRIES is coerced back into range (the cap still trips — bash 3.2 errors that compare FALSE)"; PASS=$((PASS+1)); } \
-  || { echo "  ❌ a 20-digit RAIL_TRIES disabled the cap: parked=[$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)] (want aaaa1111) — the rail is re-run every cycle"; FAIL=$((FAIL+1)); }
+  || { echo "  ❌ a 20-digit RAIL_TRIES disabled the cap: parked=[$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)] (want aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111) — the rail is re-run every cycle"; FAIL=$((FAIL+1)); }
 # …and a CORRUPT count is re-sanitised rather than propagated into the arithmetic.
-printf '%s %s\n' aaaa1111 99999999999999999999 > "$TMP/railO/state/railcount-1764"
+printf '%s %s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 99999999999999999999 > "$TMP/railO/state/railcount-1764"
 rm -f "$TMP/railO/state/parked-1764"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1
 _cnt2="$(awk '{print $2}' "$TMP/railO/state/railcount-1764" 2>/dev/null)"
 case "${_cnt2:-}" in ''|*[!0-9]*|??????????*) echo "  ❌ a corrupt count was propagated into the arithmetic (railcount now [$_cnt2])"; FAIL=$((FAIL+1)) ;;
@@ -634,7 +640,7 @@ case "${_cnt2:-}" in ''|*[!0-9]*|??????????*) echo "  ❌ a corrupt count was pr
 
 PATH="$_rail_path"
 [ -f "$GH_SPY" ] && [ ! -s "$GH_SPY" ] \
-  && { echo "  ✅ the rail drives issued no gh call beyond the read-only PR state lookup"; PASS=$((PASS+1)); } \
+  && { echo "  ✅ the rail drives issued only their read-only PR state and body requests"; PASS=$((PASS+1)); } \
   || { echo "  ❌ unexpected gh call on rail path: [$(tr '\n' ';' < "$GH_SPY")]"; FAIL=$((FAIL+1)); }
 unset GH_SPY
 
@@ -1753,6 +1759,14 @@ FAKE
     grep -E '^is_num\(\) \{' "$ORCH"
     sed -n '/^file_mtime_epoch() {/,/^}/p' "$ORCH"
     sed -n '/^mp_recent_land() {/,/^}/p' "$ORCH"
+    # The repo-wide merge observation (agent-infra#4650 / #2917) and the header/rate-limit helpers it
+    # reads its HTTP status and deferral from; a harness that omitted them would get a 127 inside the
+    # probe, an empty answer, and the fail-closed stall arm would keep every assertion green.
+    sed -n '/^repo_recent_land() {/,/^}/p' "$ORCH"
+    sed -n '/^rl_header() {/,/^}/p' "$ORCH"
+    sed -n '/^rl_status() {/,/^}/p' "$ORCH"
+    sed -n '/^sweep_fail_kind() {/,/^}/p' "$ORCH"
+    sed -n '/^sweep_defer_until() {/,/^}/p' "$ORCH"
     # ⛔ THE LABEL HELPER BELONGS HERE TOO (review 3-P2): the shipped stall arm derives its
     # `drain=<label>` from `drain_stall_label`. A harness that extracted the block without it got a
     # 127 inside the substitution and an empty label, so every driven arm read UNMEASURED while the
@@ -2113,6 +2127,272 @@ PYEOF
     && { echo "  ok an UNREADABLE un-owned count does NOT clear the marker (fail-closed, not fail-open)"; PASS=$((PASS+1)); } \
     || { echo "  ❌ an unreadable un-owned count cleared the escalation — a fail-open clear: $_c"; FAIL=$((FAIL+1)); }
   rm -f "$DO/state/drain-stall"
+  # ── REPO-WIDE MERGE OBSERVATION (agent-infra#4650 / #2917) ──────────────────────────────────
+  # `mp_recent_land` reads only this box's merge-one markers; a cloud T3 merge, an admin merge, a
+  # peer box, or a gate-authority merge writes none, so the drain falsely read STALLED on a landing
+  # repo (the Dec 31 192m incident on a MAX_LANES=0 controller). These legs DRIVE the shipped block
+  # against a stub `gh` — no network, and every positive leg FAILS on the pre-fix controller.
+  RGH="$TMP/rgh"; mkdir -p "$RGH"
+  cat > "$RGH/gh" <<'GHSTUB'
+#!/bin/bash
+d="${GH_DIR:?}"
+n=1; [ -f "$d/count" ] && n=$(( $(cat "$d/count") + 1 ))
+printf '%s' "$n" > "$d/count"
+printf '%s\n' "$*" >> "$d/args"
+rcf=""; [ -f "$d/page$n.rc" ] && rcf="$d/page$n.rc"; [ -z "$rcf" ] && [ -f "$d/page.rc" ] && rcf="$d/page.rc"
+rc=0; [ -n "$rcf" ] && rc="$(cat "$rcf")"
+errf=""; [ -f "$d/page$n.err" ] && errf="$d/page$n.err"; [ -z "$errf" ] && [ -f "$d/page.err" ] && errf="$d/page.err"
+[ -n "$errf" ] && cat "$errf" >&2
+if [ -f "$d/page$n" ]; then cat "$d/page$n"; elif [ -f "$d/page" ]; then cat "$d/page"; fi
+exit "$rc"
+GHSTUB
+  chmod +x "$RGH/gh"
+  RD="$TMP/rdrainO"
+  _rfix() { rm -rf "$TMP/rghd"; mkdir -p "$TMP/rghd"; }
+  _rstat() { printf 'HTTP/2.0 %s\nX-Ratelimit-Remaining: 4000\n\n' "${1:-200 OK}"; }
+  _rrow() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; }
+  _ep() { echo $(( $(date +%s) - $1 * 60 )); }
+  _rcalls() { cat "$TMP/rghd/count" 2>/dev/null || echo 0; }
+  _rdrain() { # _rdrain <marker-age-min|''> [extra env via caller]
+    ( set -u
+      O="$RD"; LOG="$TMP/rdrain.log"; : > "$LOG"
+      UPN_WORK=3; PRDISP_ACTS=3; PRDISP_SPAWNS=2
+      MAX_LANES=0; MERGE_STALL_MIN=180; MERGE_PRIORITY_MAX_AGE_MIN=180
+      OR="daniel-ospina/tortoise"; GH_DIR="$TMP/rghd"
+      PATH="$RGH:$PATH"; export GH_DIR OR PATH
+      . "$TMP/drain_helpers.sh"
+      gh_bounded() { gh "$@"; }
+      pl_streak_reset() { [ -n "${RESETLOG:-}" ] && printf 'reset\n' >> "$RESETLOG"; return 0; }
+      mkdir -p "$RD/state"
+      rm -f "$RD"/state/merged-*.done
+      if [ -n "${1:-}" ]; then
+        : > "$RD/state/merged-7777.done"
+        python3 - "$1" "$RD/state/merged-7777.done" <<'PYEOF'
+import os, sys, time
+t = time.time() - int(sys.argv[1]) * 60
+os.utime(sys.argv[2], (t, t))
+PYEOF
+      fi
+      eval "$_DRAIN_BLOCK"
+      cat "$LOG" )
+  }
+  _rprobe() { ( set -u; O="$RD"; OR="daniel-ospina/tortoise"; GH_DIR="$TMP/rghd"; PATH="$RGH:$PATH"; export GH_DIR OR PATH; . "$TMP/drain_helpers.sh"; gh_bounded(){ gh "$@"; }; repo_recent_land "$@" ) }
+  _tkrd() { ( set -u; O="$RD"; OR="daniel-ospina/tortoise"; GH_DIR="$TMP/rghd"; PATH="$RGH:$PATH"; export GH_DIR OR PATH; . "$TMP/drain_helpers.sh"; . "$TMP/dt.sh"; gh_bounded(){ gh "$@"; }; drain_stall_token ) }
+  _rcap() { ( set -u; O="$RD"; OR="daniel-ospina/tortoise"; GH_DIR="$TMP/rghd"; PATH="$RGH:$PATH"; export GH_DIR OR PATH; . "$TMP/drain_helpers.sh"; gh_bounded(){ gh "$@"; }; mp_recent_land(){ if [ -n "${LM_AGE:-}" ]; then echo $(( $(date +%s) - LM_AGE * 60 )); else printf ''; fi; }; eval "$_CAPB"; printf '%s' "${LAND_EPOCH:-}" ) }
+  # (1) A fresh local marker still answers; no repo probe is spent on the API.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 14091 main "$(_ep 5)" "$(_ep 5)"; } > "$TMP/rghd/page"
+  _o="$(_rdrain 5)"
+  case "$_o" in *"drain alive"*"last land"*) echo "  ok a fresh local marker keeps the local drain-alive path"; PASS=$((PASS+1)) ;; *) echo "  ❌ fresh local marker: $_o"; FAIL=$((FAIL+1)) ;; esac
+  [ "$(_rcalls)" = "0" ] && { echo "  ok a fresh local marker costs NO repo-merge API call (budget discipline)"; PASS=$((PASS+1)); } || { echo "  ❌ fresh local marker still called gh ($(_rcalls) call(s))"; FAIL=$((FAIL+1)); }
+  rm -f "$TMP/reset.log"
+  # (2) THE INCIDENT: a stale-but-present 192m marker (inside the 360m scan) + a 5m main merge.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  printf 'at=%s\npasses=2\nage=192\nagesrc=measured\nunowned=3\nspawns=2\nacts=4\n' "$(( $(date +%s) - 200 ))" > "$RD/state/drain-stall"
+  { _rstat; _rrow 17960 main "$(_ep 5)" "$(_ep 1)"; } > "$TMP/rghd/page"
+  _o="$(RESETLOG="$TMP/reset.log" PL_MOD=1 _rdrain 192)"
+  case "$_o" in *"drain alive"*"repo-wide merge #17960"*) echo "  ok stale-but-present 192m marker + recent main merge => drain alive (the 192m incident)"; PASS=$((PASS+1)) ;; *) echo "  ❌ 192m incident did not clear: $_o"; FAIL=$((FAIL+1)) ;; esac
+  [ ! -e "$RD/state/drain-stall" ] && { echo "  ok the repo-wide merge CLEARS the sticky drain-stall marker"; PASS=$((PASS+1)); } || { echo "  ❌ sticky drain-stall marker survived a repo-wide merge"; FAIL=$((FAIL+1)); }
+  grep -q 'reset' "$TMP/reset.log" 2>/dev/null && { echo "  ok the repo-wide merge also resets the inert streak"; PASS=$((PASS+1)); } || { echo "  ❌ repo-wide merge did not reset the inert streak"; FAIL=$((FAIL+1)); }
+  grep -q 'pulls?state=closed&base=main' "$TMP/rghd/args" && grep -q 'per_page=100' "$TMP/rghd/args" \
+    && { echo "  ok the probe asks the closed-pulls endpoint filtered to base=main (bounded page)"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ the probe did not query closed pulls on main: $(cat "$TMP/rghd/args" 2>/dev/null)"; FAIL=$((FAIL+1)); }
+  # (3) NO local marker at all + a remote cloud/T3 merge (MAX_LANES=0 central controller).
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 17949 main "$(_ep 10)" "$(_ep 2)"; } > "$TMP/rghd/page"
+  _o="$(_rdrain '')"
+  case "$_o" in *"drain alive"*"repo-wide merge #17949"*) echo "  ok no local marker + remote cloud/T3 merge (MAX_LANES=0) => drain alive"; PASS=$((PASS+1)) ;; *) echo "  ❌ remote cloud/T3 merge not observed: $_o"; FAIL=$((FAIL+1)) ;; esac
+  # (4) A controller gate-authority / admin merge (no merge-one marker) is observed the same way.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 18075 main "$(_ep 3)" "$(_ep 1)"; } > "$TMP/rghd/page"
+  _o="$(_rdrain 240)"
+  case "$_o" in *"drain alive"*"repo-wide merge #18075"*) echo "  ok a gate-authority/admin merge with no marker is observed on main"; PASS=$((PASS+1)) ;; *) echo "  ❌ gate-authority merge not observed: $_o"; FAIL=$((FAIL+1)) ;; esac
+  # (5) A GENUINE stall: readable probe proves no completed merge into main inside the window.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 17000 main "$(_ep 400)" "$(_ep 390)"; _rrow 17001 main '-' "$(_ep 380)"; } > "$TMP/rghd/page"
+  _o="$(_rdrain 200)"
+  case "$_o" in
+    *"drain alive"*) echo "  ❌ a readable no-recent-merge probe was reported drain alive: $_o"; FAIL=$((FAIL+1)) ;;
+    *"DRAIN STALLED"*"repo-wide merge check: no completed PR merge into main inside 180m, measured"*) echo "  ok a readable probe with NO recent merge keeps the genuine stall and says it was measured repo-wide"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ genuine stall lost its measured repo-wide note: $_o"; FAIL=$((FAIL+1)) ;;
+  esac
+  # (6) Empty local markers + readable no-recent-merge => genuine stall, not an all-clear.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 17000 main "$(_ep 400)" "$(_ep 390)"; } > "$TMP/rghd/page"
+  _o="$(_rdrain '')"
+  case "$_o" in
+    *"drain alive"*) echo "  ❌ empty local markers + measured absence was reported alive: $_o"; FAIL=$((FAIL+1)) ;;
+    *"DRAIN STALLED"*"measured"*) echo "  ok empty local markers + measured repo-wide absence stays a genuine stall"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ empty-marker genuine stall lost its measured note: $_o"; FAIL=$((FAIL+1)) ;;
+  esac
+  # (7) FAIL-CLOSED: an unreadable API must fabricate NEITHER a land NOR an absence.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  printf 'HTTP/2.0 500 Internal Server Error\nContent-Type: application/json\n\n{"message":"boom"}\n' > "$TMP/rghd/page"
+  echo 1 > "$TMP/rghd/page.rc"; echo 'gh: HTTP 500: boom' > "$TMP/rghd/page.err"
+  _o="$(_rdrain 200)"
+  case "$_o" in
+    *"drain alive"*) echo "  ❌ an unreadable API fabricated a recent land: $_o"; FAIL=$((FAIL+1)) ;;
+    *"DRAIN STALLED"*"repo-wide merge check UNMEASURED (http-500)"*) echo "  ok an unreadable API stays a fail-closed stall and names the read as UNMEASURED"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ unreadable API lost its UNMEASURED note: $_o"; FAIL=$((FAIL+1)) ;;
+  esac
+  # (8) A rate-limited read sets the deferral and the next probe does NOT hammer the API.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  printf 'HTTP/2.0 429 Too Many Requests\nX-Ratelimit-Remaining: 0\nRetry-After: 120\n\n{"message":"rate limit"}\n' > "$TMP/rghd/page"
+  echo 1 > "$TMP/rghd/page.rc"; echo 'gh: rate limit exceeded' > "$TMP/rghd/page.err"
+  _o="$(REPO_MERGE_CACHE_S=0 _rdrain 200)"
+  case "$_o" in
+    *"DRAIN STALLED"*"UNMEASURED (rate-limited)"*) echo "  ok a rate-limited probe is UNMEASURED and names the limit"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ rate-limited probe was not classified: $_o"; FAIL=$((FAIL+1)) ;;
+  esac
+  _du="$(cat "$RD/state/repo-merge-defer-until" 2>/dev/null || echo '')"
+  is_numz() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+  if is_numz "$_du" && [ "$_du" -gt "$(date +%s)" ]; then
+    echo "  ok the rate-limit deferral window was recorded"; PASS=$((PASS+1))
+  else
+    echo "  ❌ rate-limit deferral was not recorded: '$_du'"; FAIL=$((FAIL+1))
+  fi
+  { _rstat; _rrow 18999 main "$(_ep 1)" "$(_ep 1)"; } > "$TMP/rghd/page"; rm -f "$TMP/rghd/page.rc" "$TMP/rghd/page.err"
+  _o="$(REPO_MERGE_CACHE_S=0 _rdrain 200)"
+  case "$_o" in
+    *"drain alive"*) echo "  ❌ a deferred probe called through and fabricated an alive reading: $_o"; FAIL=$((FAIL+1)) ;;
+    *"UNMEASURED (deferred)"*) echo "  ok a deferred probe waits out the window instead of hammering"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ deferred probe did not name its deferral: $_o"; FAIL=$((FAIL+1)) ;;
+  esac
+  [ "$(_rcalls)" = "1" ] && { echo "  ok the deferred cycle issued NO second gh call"; PASS=$((PASS+1)); } || { echo "  ❌ the deferred cycle called gh again ($(_rcalls) total)"; FAIL=$((FAIL+1)); }
+  # (9) A FUTURE merged_at OR updated_at is refused and fails closed as UNMEASURED — neither a
+  # fabricated land nor a fabricated measured absence. Driven directly against the probe so a
+  # drain-side clamp cannot mask the refusal, and on the drain so the note reaches the operator.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"; rm -f "$RD/state/repo-merge-defer-until"
+  _fu=$(( $(date +%s) + 3600 ))
+  { _rstat; _rrow 18000 main "$_fu" "$_fu"; } > "$TMP/rghd/page"
+  _rp="$(REPO_MERGE_CACHE_S=0 _rprobe 180)"
+  case "$_rp" in
+    unmeasured*clock-future*) echo "  ok a future merged_at is refused and reported UNMEASURED (never a land or a measured absence)"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future merged_at did not fail closed as unmeasured: $_rp"; FAIL=$((FAIL+1)) ;;
+  esac
+  _rfix; rm -rf "$RD/state/repo-merge-cache"
+  { _rstat; _rrow 18001 main '-' "$_fu"; } > "$TMP/rghd/page"
+  _rp="$(REPO_MERGE_CACHE_S=0 _rprobe 180)"
+  case "$_rp" in
+    unmeasured*clock-future*) echo "  ok a future updated_at alone also fails closed as UNMEASURED"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future updated_at did not fail closed as unmeasured: $_rp"; FAIL=$((FAIL+1)) ;;
+  esac
+  _rfix; rm -rf "$RD/state/repo-merge-cache"
+  { _rstat; _rrow 18002 main "$_fu" "$(_ep 5)"; } > "$TMP/rghd/page"
+  _rp="$(REPO_MERGE_CACHE_S=0 _rprobe 180)"
+  case "$_rp" in
+    unmeasured*clock-future*) echo "  ok a future merged_at ALONE (past updated_at) isolates and refuses the merge timestamp"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future merged_at alone was not refused: $_rp"; FAIL=$((FAIL+1)) ;;
+  esac
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 18002 main "$_fu" "$(_ep 5)"; } > "$TMP/rghd/page"
+  _o="$(REPO_MERGE_CACHE_S=0 _rdrain 200)"
+  case "$_o" in
+    *"drain alive"*) echo "  ❌ a future merged_at was treated as a fresh land: $_o"; FAIL=$((FAIL+1)) ;;
+    *"DRAIN STALLED"*"repo-wide merge check UNMEASURED (clock-future)"*) echo "  ok a future timestamp stays a fail-closed stall naming UNMEASURED (clock-future)"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future timestamp produced no UNMEASURED verdict: $_o"; FAIL=$((FAIL+1)) ;;
+  esac
+  # (10) PAGINATION: page 1 (100 unmerged rows) cannot prove absence, so page 2 is read.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  python3 - "$TMP/rghd/page1" "$(date +%s)" <<'PYEOF'
+import sys
+now = int(sys.argv[2])
+with open(sys.argv[1], 'w') as f:
+    f.write('HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 4000\n\n')
+    for i in range(100):
+        f.write("%d\tmain\t-\t%d\n" % (20000 + i, now - 60))
+PYEOF
+  { _rstat; _rrow 18999 main "$(_ep 1)" "$(_ep 1)"; } > "$TMP/rghd/page2"
+  _o="$(_rdrain 200)"
+  case "$_o" in *"drain alive"*"repo-wide merge #18999"*) echo "  ok a full page without proof continues to page 2 and finds the merge"; PASS=$((PASS+1)) ;; *) echo "  ❌ pagination did not reach page 2: $_o"; FAIL=$((FAIL+1)) ;; esac
+  [ "$(_rcalls)" = "2" ] && grep -q 'page=2' "$TMP/rghd/args" \
+    && { echo "  ok the bounded pagination issued exactly 2 reads and requested page=2"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ expected 2 reads with page=2, got $(_rcalls): $(cat "$TMP/rghd/args" 2>/dev/null)"; FAIL=$((FAIL+1)); }
+  # (11) PAGE CAP without proof is UNMEASURED, never "none" and never a fabricated land.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  python3 - "$TMP/rghd/page" "$(date +%s)" <<'PYEOF'
+import sys
+now = int(sys.argv[2])
+with open(sys.argv[1], 'w') as f:
+    f.write('HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 4000\n\n')
+    for i in range(100):
+        f.write("%d\tmain\t-\t%d\n" % (20000 + i, now - 60))
+PYEOF
+  _o="$(REPO_MERGE_MAX_PAGES=1 REPO_MERGE_CACHE_S=0 _rdrain 200)"
+  case "$_o" in
+    *"drain alive"*) echo "  ❌ a page-cap answer fabricated a land: $_o"; FAIL=$((FAIL+1)) ;;
+    *"DRAIN STALLED"*"UNMEASURED (page-cap)"*) echo "  ok hitting the page cap without proof is UNMEASURED (never 'none')"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ page cap was not reported UNMEASURED: $_o"; FAIL=$((FAIL+1)) ;;
+  esac
+  # (12) THE GLOBAL-NEWEST PROOF stops after ONE page even when the page is full.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  python3 - "$TMP/rghd/page" "$(date +%s)" <<'PYEOF'
+import sys
+now = int(sys.argv[2])
+with open(sys.argv[1], 'w') as f:
+    f.write('HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 4000\n\n')
+    f.write("18998\tmain\t%d\t%d\n" % (now - 30 * 60, now - 30 * 60))
+    for i in range(99):
+        f.write("%d\tmain\t-\t%d\n" % (20000 + i, now - 60 * 60))
+PYEOF
+  _o="$(_rdrain 200)"
+  case "$_o" in *"drain alive"*"repo-wide merge #18998"*) echo "  ok a merge newer than the page's oldest updated_at proves global newest"; PASS=$((PASS+1)) ;; *) echo "  ❌ global-newest proof missed the merge: $_o"; FAIL=$((FAIL+1)) ;; esac
+  [ "$(_rcalls)" = "1" ] && { echo "  ok global-newest proof stopped after ONE page"; PASS=$((PASS+1)); } || { echo "  ❌ global-newest proof made $(_rcalls) reads"; FAIL=$((FAIL+1)); }
+  # (13) CACHE: a second reader inside the TTL spends no second API call.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 17960 main "$(_ep 5)" "$(_ep 5)"; } > "$TMP/rghd/page"
+  _o="$(_rdrain 192)"
+  { _rstat; _rrow 18999 main "$(_ep 1)" "$(_ep 1)"; } > "$TMP/rghd/page"
+  _o2="$(_rdrain 192)"
+  case "$_o" in *"#17960"*) : ;; *) echo "  ❌ cache leg first read failed: $_o"; FAIL=$((FAIL+1)) ;; esac
+  case "$_o2" in *"#17960"*) : ;; *) echo "  ❌ cache leg second read did not reuse the cached answer: $_o2"; FAIL=$((FAIL+1)) ;; esac
+  [ "$(_rcalls)" = "1" ] && { echo "  ok two readers inside the TTL made ONE gh call (cached answer reused)"; PASS=$((PASS+1)); } || { echo "  ❌ cache did not hold: $(_rcalls) calls"; FAIL=$((FAIL+1)); }
+  # (14) A cached `none` for a NARROW window must refetch for a WIDER one (absence honesty).
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 17000 main "$(_ep 300)" "$(_ep 290)"; } > "$TMP/rghd/page"
+  _r1="$(_rprobe 180)"; _r2="$(_rprobe 360)"
+  case "$_r1" in none*) echo "  ok a 300m-old merge is 'none' inside the 180m window"; PASS=$((PASS+1)) ;; *) echo "  ❌ narrow window probe: $_r1"; FAIL=$((FAIL+1)) ;; esac
+  case "$_r2" in ok*) echo "  ok a wider window refetches a cached narrow 'none' and finds the 300m merge"; PASS=$((PASS+1)) ;; *) echo "  ❌ wider window reused a narrow 'none': $_r2"; FAIL=$((FAIL+1)) ;; esac
+  [ "$(_rcalls)" = "2" ] && { echo "  ok the narrow-then-wide sequence made 2 reads (no false absence reused)"; PASS=$((PASS+1)); } || { echo "  ❌ narrow-then-wide made $(_rcalls) reads"; FAIL=$((FAIL+1)); }
+  # (15) PERSISTENT STATUS: drain_stall_token self-heals on a repo-wide merge after `at`.
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  printf 'at=%s\npasses=3\nage=240\nunowned=9\nspawns=0\nacts=2\n' "$(( $(date +%s) - 600 ))" > "$RD/state/drain-stall"
+  { _rstat; _rrow 17960 main "$(_ep 2)" "$(_ep 2)"; } > "$TMP/rghd/page"
+  _tko="$(_tkrd)"
+  if [ -z "$_tko" ] && [ ! -e "$RD/state/drain-stall" ]; then
+    echo "  ok the cycle status token self-heals when a repo-wide merge lands after the marker"; PASS=$((PASS+1))
+  else
+    echo "  ❌ status token did not self-heal on a repo-wide merge: token='$_tko' marker=$([ -e "$RD/state/drain-stall" ] && echo present || echo gone)"; FAIL=$((FAIL+1))
+  fi
+  # …while a FUTURE merged_at must NOT delete the marker (the token has no drain-side age clamp, so
+  # the probe's own refusal is the only guard here).
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  printf 'at=%s\npasses=3\nage=240\nunowned=9\nspawns=0\nacts=2\n' "$(( $(date +%s) - 600 ))" > "$RD/state/drain-stall"
+  { _rstat; _rrow 18002 main "$(( $(date +%s) + 3600 ))" "$(_ep 5)"; } > "$TMP/rghd/page"
+  _tko="$(_tkrd)"
+  if [ -n "$_tko" ] && [ -e "$RD/state/drain-stall" ]; then
+    echo "  ok a future merged_at does NOT self-heal the status token (marker kept)"; PASS=$((PASS+1))
+  else
+    echo "  ❌ a future merged_at deleted the drain-stall marker: token='$_tko' marker=$([ -e "$RD/state/drain-stall" ] && echo present || echo gone)"; FAIL=$((FAIL+1))
+  fi
+  # (16) `[cap] last_land` sees the repo-wide merge too, and still prefers a fresh local marker.
+  _CAPB="$(sed -n '/^ *# \[cap-land:begin\]/,/^ *# \[cap-land:end\]/p' "$ORCH")"
+  grep -q 'repo_recent_land' <<<"$_CAPB" \
+    && { echo "  ok the cap-land block was extracted from the controller"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ could not extract the cap-land block (markers moved?)"; FAIL=$((FAIL+1)); }
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 17960 main "$(_ep 2)" "$(_ep 2)"; } > "$TMP/rghd/page"
+  _capout="$(LM_AGE=10 _rcap)"
+  [ "$(_rcalls)" = "0" ] && [ -n "$_capout" ] && [ "$_capout" -ge $(( $(date +%s) - 11 * 60 )) ] && [ "$_capout" -le "$(date +%s)" ] \
+    && { echo "  ok a fresh local marker answers last_land with no repo call"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ fresh local marker cap leg failed: epoch=$_capout calls=$(_rcalls)"; FAIL=$((FAIL+1)); }
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  { _rstat; _rrow 17960 main "$(_ep 2)" "$(_ep 2)"; } > "$TMP/rghd/page"
+  _capout="$(LM_AGE=300 _rcap)"
+  [ -n "$_capout" ] && [ "$_capout" -ge $(( $(date +%s) - 5 * 60 )) ] && [ "$_capout" -le "$(date +%s)" ] \
+    && { echo "  ok a stale local marker makes last_land use the repo-wide merge epoch"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ stale local marker did not pick up repo-wide land: epoch=$_capout"; FAIL=$((FAIL+1)); }
+  rm -f "$RD/state/drain-stall" "$RD/state/repo-merge-defer-until" "$RD/state/repo-merge-cache"
   # ── THE FUNNEL IS ACTUALLY HANDED THE SPAWN COUNT (review 7-P2) ─────────────────────────────
   # `lo_select` and `spawns_since` are each driven in isolation, so deleting the 11th argument at the
   # SHIPPED call site would keep every suite green while the funnel silently reverted to the
@@ -5035,5 +5315,53 @@ for _sw_pair in \
 done
 
 echo
+# Drive the shipped sweep verdict with a controlled clock and snapshot publisher.
+mid_sweep_claim_refresh() (
+  . "$HERE/claims.sh"
+  eval "$(ex refresh_sweep_claim_snapshot; ex claim_selection_verdict)"
+  O="$TMP/mid-sweep"
+  LOG="$O/log"
+  mkdir -p "$O/state"
+  CLAIM_SNAPSHOT_MAX_AGE=900
+  local fixture_now=1449 refreshes=0 result mode="$1" head=0123456789abcdef
+  date() { printf '%s\n' "$fixture_now"; }
+  claim_snapshot() {
+    refreshes=$((refreshes + 1))
+    CLAIM_SNAPSHOT_FETCH=ok
+    CLAIM_SNAPSHOT_WRITE=ok
+    case "$mode" in
+      fetch) CLAIM_SNAPSHOT_FETCH=failed ;;
+      write) CLAIM_SNAPSHOT_WRITE=failed; return 0 ;;
+    esac
+    printf '#claim-snapshot\t%s\t%s\t0\n' "$fixture_now" "$CLAIM_SNAPSHOT_FETCH" > "$1"
+  }
+  printf '#claim-snapshot\t1000\tok\t0\n' > "$O/state/claims-snapshot"
+  claim_selection_verdict 1 "$head" sweep && [ "$refreshes" = 0 ] || return 1
+  fixture_now=1450
+  result=0
+  claim_selection_verdict 2 "$head" sweep || result=$?
+  [ "$refreshes" = 1 ] || return 1
+  if [ "$mode" = ok ]; then
+    [ "$result:$CLAIM_SEL_VERDICT" = '0:claim-absent' ] || return 1
+    fixture_now=1901
+    claim_selection_verdict 3 "$head" sweep && [ "$refreshes" = 2 ]
+  else
+    [ "$result:$CLAIM_SEL_VERDICT" = '2:claim-unreadable' ] || return 1
+    fixture_now=1451
+    result=0
+    claim_selection_verdict 3 "$head" sweep || result=$?
+    [ "$result:$CLAIM_SEL_VERDICT:$refreshes" = '2:claim-unreadable:1' ]
+  fi
+)
+for refresh_mode in ok fetch write; do
+  if mid_sweep_claim_refresh "$refresh_mode"; then
+    echo "  ✅ mid-sweep claims refresh ($refresh_mode)"
+    PASS=$((PASS+1))
+  else
+    echo "  ❌ mid-sweep claims refresh ($refresh_mode)"
+    FAIL=$((FAIL+1))
+  fi
+done
+
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

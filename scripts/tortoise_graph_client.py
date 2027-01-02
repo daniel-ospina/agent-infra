@@ -24,6 +24,396 @@ HDRS = {
 
 _id = 0
 
+# ── Repo-scoped graph routing (#5127) ─────────────────────────────────────────
+# Mirrors extensions/shared/tortoise-route.mjs and Tortoise's project_routing.py.
+# The client is FARMED FLAT to ~/.pi/agent/scripts (scripts/tortoise-graph.sh +
+# scripts/tortoise_graph_client.py with no sibling module), so the resolver is
+# repeated here deliberately; tests/tortoise-graph-client/ drives both against
+# the same fixtures.
+_AGENT_INFRA_GRAPH = "g_21f41bcd658a4886b6f4ba7939"
+_HEADER_ORG = "X-Tortoise-Org"
+_HEADER_WRITE_GRAPH = "X-Tortoise-Write-Graph"
+_HEADER_READ_GRAPHS = "X-Tortoise-Read-Graphs"
+_WRITE_GRAPH_NONE = "__none__"
+_READ_GRAPHS_NONE = "__none__"
+_ALLOWED_ROUTING_KEYS = {"org", "write_graph", "read_graphs"}
+_MAX_ROUTING_BYTES = 64 * 1024
+_MAX_GIT_FILE_BYTES = 8192
+_GRAPH_ARGUMENT_EXCLUDED = frozenset({"configure_workspace_source", "list_workspace_sources"})
+_GRAPH_WRITE_TOOL_NAMES = frozenset({
+    "tortoise_ingest", "tortoise_write_tool", "tortoise_admin_tool",
+    "create_entity", "link_entities", "link_evidence", "link_provenance",
+    "annotate_evidence", "update_entity", "retract_entity", "supersede_entity",
+    "delete_entity", "manage_choices", "adjust_relevance", "conclude_decision",
+    "register_source", "capture_session", "configure_workspace_source",
+    "set_source_trust",
+    # legacy wrapper spellings translated to v2 on the scoped path
+    "tortoise_create_entity", "tortoise_link_entities",
+    "tortoise_create_point", "tortoise_create_operator",
+})
+
+ROUTE = {"kind": "none"}
+
+
+def _safe_text(value):
+    return isinstance(value, str) and bool(value) and all(0x20 <= ord(ch) <= 0x7E for ch in value)
+
+
+def _reserved(value):
+    return "," in value or value in ("*", _WRITE_GRAPH_NONE, _READ_GRAPHS_NONE)
+
+
+def _read_small_file(path, max_bytes):
+    try:
+        st = os.lstat(path)
+        if os.path.islink(path) or not os.path.isfile(path) or st.st_size > max_bytes:
+            return None
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _find_checkout_roots(start_dir):
+    roots = []
+    base = os.path.abspath(start_dir or os.getcwd())
+    cur = base
+    while True:
+        marker = os.path.join(cur, ".git")
+        try:
+            st = os.lstat(marker)
+        except OSError:
+            st = None
+        if st is not None and not os.path.islink(marker):
+            if os.path.isdir(marker) and not os.path.islink(marker):
+                roots.append(cur)
+                return roots
+            if os.path.isfile(marker):
+                roots.append(cur)
+                raw = _read_small_file(marker, _MAX_GIT_FILE_BYTES)
+                if raw:
+                    lines = [ln for ln in raw.splitlines() if ln.startswith("gitdir: ")]
+                    if lines:
+                        try:
+                            git_dir = os.path.abspath(os.path.join(cur, lines[0][len("gitdir: "):].strip()))
+                            common = _read_small_file(os.path.join(git_dir, "commondir"), _MAX_GIT_FILE_BYTES)
+                            if common:
+                                common_dir = os.path.abspath(os.path.join(git_dir, common.strip()))
+                                if (os.path.basename(common_dir) == ".git"
+                                        and os.path.dirname(git_dir) == os.path.join(common_dir, "worktrees")):
+                                    main_root = os.path.dirname(common_dir)
+                                    if os.path.exists(os.path.join(main_root, ".git")) and main_root not in roots:
+                                        roots.append(main_root)
+                        except OSError:
+                            pass
+                return roots
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return roots
+        cur = parent
+
+
+def _is_agent_infra_root(root):
+    try:
+        with open(os.path.join(root, "package.json"), "r", encoding="utf-8") as fh:
+            pkg = json.load(fh)
+        return isinstance(pkg, dict) and pkg.get("name") == "agent-infra"
+    except (OSError, ValueError):
+        return False
+
+
+def _parse_route_object(data):
+    if not isinstance(data, dict):
+        return None, "top-level JSON must be an object"
+    unknown = [k for k in data if k not in _ALLOWED_ROUTING_KEYS]
+    org = None
+    if "org" in data:
+        raw = data["org"]
+        if not isinstance(raw, str) or not raw.strip() or not _safe_text(raw.strip()) or _reserved(raw.strip()):
+            return None, "'org' must be a non-empty plain-ASCII single-line string without commas or reserved values"
+        org = raw.strip()
+    write_present = False
+    write_graph = None
+    read_only = False
+    if "write_graph" in data:
+        write_present = True
+        raw = data["write_graph"]
+        if raw is None:
+            write_graph = None
+            read_only = True
+        elif isinstance(raw, str) and raw.strip() and not _reserved(raw.strip()) and _safe_text(raw.strip()):
+            write_graph = raw.strip()
+        else:
+            return None, "'write_graph' must be a non-empty plain-ASCII single-line graph id or null"
+    read_present = False
+    read_graphs = []
+    if "read_graphs" in data:
+        read_present = True
+        raw = data["read_graphs"]
+        if raw == "*":
+            read_graphs = ["*"]
+        elif isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, str) or not item.strip() or not _safe_text(item) or _reserved(item.strip()):
+                    return None, "'read_graphs' entries must be non-empty plain-ASCII graph ids without commas or reserved values"
+                value = item.strip()
+                if value not in read_graphs:
+                    read_graphs.append(value)
+        else:
+            return None, "'read_graphs' must be a list of graph ids or \"*\""
+    return {
+        "unknown": unknown,
+        "org": org,
+        "writeGraphPresent": write_present,
+        "writeGraph": write_graph,
+        "readOnly": read_only,
+        "readGraphsPresent": read_present,
+        "readGraphs": read_graphs,
+    }, None
+
+
+def _load_route(start_dir):
+    base = os.path.abspath(start_dir or os.getcwd())
+    roots = _find_checkout_roots(base)
+    repo_root = roots[0] if roots else base
+    identity = "agent-infra" if _is_agent_infra_root(repo_root) else "generic"
+    search_dirs = []
+    for d in [base] + roots:
+        if d not in search_dirs:
+            search_dirs.append(d)
+    route_file = None
+    raw = None
+    file_error = None
+    for d in search_dirs:
+        candidate = os.path.join(d, ".tortoise.json")
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            route_file = candidate
+            file_error = "cannot inspect %s" % candidate
+            break
+        route_file = candidate
+        if os.path.islink(candidate):
+            file_error = "symlinked .tortoise.json refused (%s)" % candidate
+            break
+        if not os.path.isfile(candidate):
+            file_error = "not a regular file (%s)" % candidate
+            break
+        if st.st_size > _MAX_ROUTING_BYTES:
+            file_error = "file exceeds %d bytes (%s)" % (_MAX_ROUTING_BYTES, candidate)
+            break
+        try:
+            with open(candidate, "rb") as fh:
+                data_bytes = fh.read()
+            raw = data_bytes.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            file_error = "cannot read %s" % candidate
+        break
+    if file_error:
+        return {"kind": "error", "identity": identity, "repoRoot": repo_root, "routeFile": route_file, "reason": file_error}
+    if raw is None:
+        if identity == "agent-infra":
+            return {
+                "kind": "error", "identity": identity, "repoRoot": repo_root, "routeFile": route_file,
+                "reason": "agent-infra checkout %s has no .tortoise.json — refusing to use the workspace default graph" % repo_root,
+            }
+        return {"kind": "none", "identity": identity, "repoRoot": repo_root}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {"kind": "error", "identity": identity, "repoRoot": repo_root, "routeFile": route_file,
+                "reason": "malformed JSON in %s — ignoring route" % route_file}
+    parsed, err = _parse_route_object(data)
+    if err:
+        return {"kind": "error", "identity": identity, "repoRoot": repo_root, "routeFile": route_file,
+                "reason": "%s in %s" % (err, route_file)}
+    if identity == "agent-infra" and parsed["unknown"]:
+        return {"kind": "error", "identity": identity, "repoRoot": repo_root, "routeFile": route_file,
+                "reason": "forbidden key(s) %s in %s — .tortoise.json may only declare org, write_graph and read_graphs"
+                          % (", ".join(parsed["unknown"]), route_file)}
+    if identity == "agent-infra":
+        reads = parsed["readGraphs"] if parsed["readGraphsPresent"] else []
+        single_read = parsed["readGraphsPresent"] and len(reads) == 1 and reads[0] == _AGENT_INFRA_GRAPH
+        if (not parsed["writeGraphPresent"] or parsed["writeGraph"] != _AGENT_INFRA_GRAPH or not single_read):
+            return {
+                "kind": "error", "identity": identity, "repoRoot": repo_root, "routeFile": route_file,
+                "reason": "agent-infra route in %s must pin write_graph and read_graphs to %s (got write_graph=%s, read_graphs=%s) — refusing to route elsewhere"
+                          % (route_file, _AGENT_INFRA_GRAPH, json.dumps(parsed["writeGraph"]), json.dumps(parsed["readGraphs"])),
+            }
+    headers = {}
+    if parsed["org"]:
+        headers[_HEADER_ORG] = parsed["org"]
+    if parsed["writeGraphPresent"]:
+        headers[_HEADER_WRITE_GRAPH] = _WRITE_GRAPH_NONE if parsed["writeGraph"] is None else parsed["writeGraph"]
+    if parsed["readGraphsPresent"]:
+        reads = parsed["readGraphs"]
+        if len(reads) == 1 and reads[0] == "*":
+            headers[_HEADER_READ_GRAPHS] = "*"
+        elif not reads:
+            headers[_HEADER_READ_GRAPHS] = _READ_GRAPHS_NONE
+        else:
+            headers[_HEADER_READ_GRAPHS] = ",".join(dict.fromkeys(reads))
+    graph = parsed["writeGraph"] if parsed["writeGraph"] is not None else (
+        parsed["readGraphs"][0]
+        if parsed["readGraphsPresent"] and len(parsed["readGraphs"]) == 1 and parsed["readGraphs"][0] != "*"
+        else None)
+    return {
+        "kind": "route", "identity": identity, "repoRoot": repo_root, "routeFile": route_file,
+        "graph": graph, "writeGraph": parsed["writeGraph"], "writeGraphPresent": parsed["writeGraphPresent"],
+        "readOnly": parsed["readOnly"], "readGraphs": parsed["readGraphs"],
+        "readGraphsPresent": parsed["readGraphsPresent"], "headers": headers,
+        "unknownKeys": parsed["unknown"],
+    }
+
+
+def _trusted_endpoint(url):
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(url)
+        host = (u.hostname or "").lower().rstrip(".")
+        port = u.port  # may raise ValueError on a malformed/out-of-range port
+        scheme = u.scheme
+        path = u.path
+    except ValueError:
+        return False
+    if scheme == "https" and host == "api.premiselabs.co" and port in (None, 443):
+        return path.rstrip("/") in ("/mcp", "")
+    if scheme in ("http", "https"):
+        return host in ("127.0.0.1", "localhost", "::1", "[::1]")
+    return False
+
+
+def _configure_route():
+    global ROUTE, HDRS, KEY
+    ROUTE = _load_route(os.getcwd())
+    if ROUTE["kind"] == "error":
+        sys.stderr.write("GRAPH-UNROUTED: %s\n" % ROUTE["reason"])
+        sys.exit(3)
+    if ROUTE["kind"] == "route":
+        scoped = (os.environ.get("TORTOISE_AGENT_INFRA_API_KEY") or "").strip()
+        if ROUTE["identity"] == "agent-infra" and scoped:
+            if not _trusted_endpoint(EP):
+                sys.stderr.write("GRAPH-UNROUTED: refusing to send TORTOISE_AGENT_INFRA_API_KEY to untrusted endpoint %s\n" % EP)
+                sys.exit(3)
+            KEY = scoped
+        if not KEY:
+            hint = "TORTOISE_AGENT_INFRA_API_KEY (Agent Infra graph-bound key) or " if ROUTE["identity"] == "agent-infra" else ""
+            sys.stderr.write("GRAPH-UNREACHABLE(NO-KEY): %sTORTOISE_MCP_API_KEY / TORTOISE_API_KEY is not set.\n" % hint)
+            sys.stderr.write("  Do NOT silently fall back to another graph.\n")
+            sys.exit(3)
+        HDRS = {
+            "Authorization": "Bearer " + KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        HDRS.update(ROUTE.get("headers") or {})
+    else:
+        if not KEY:
+            sys.stderr.write("GRAPH-UNREACHABLE(NO-KEY): no hosted graph key is in this process's environment.\n")
+            sys.exit(3)
+
+
+def _effective_tool_name(name, args):
+    # Mirrors Tortoise mcp_bridge._inject_graph_argument: v2 dispatchers wrap
+    # deferred tools in {name, arguments}; unwrap before excluded/tier checks.
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool") \
+            and isinstance(args, dict) and isinstance(args.get("name"), str):
+        return args["name"]
+    return name
+
+
+def _route_graph_for_tool(name, args=None):
+    """The project graph to inject for one tool call, respecting read/write tier.
+
+    Mirrors extensions/shared/tortoise-route.mjs graphForToolCall / Tortoise
+    project_routing.graph_for_tool_call. Returns (graph_or_None, error_or_None);
+    a routed call with no usable target for its tier is refused BEFORE dispatch.
+    """
+    if ROUTE.get("kind") != "route":
+        return None, None
+    effective = _effective_tool_name(name, args)
+    if not effective or effective in _GRAPH_ARGUMENT_EXCLUDED:
+        return None, None
+    if name in _GRAPH_WRITE_TOOL_NAMES:
+        if ROUTE.get("writeGraphPresent") and ROUTE.get("writeGraph") is not None:
+            return ROUTE["writeGraph"], None
+        return None, ("write tool %s has no writable target in %s (write_graph is absent or "
+                      "read-only) — refusing to dispatch" % (name, ROUTE.get("routeFile") or ".tortoise.json"))
+    reads = ROUTE.get("readGraphs") or []
+    if ROUTE.get("readGraphsPresent") and len(reads) == 1 and reads[0] != "*":
+        return reads[0], None
+    if ROUTE.get("readGraphsPresent") and len(reads) == 1 and reads[0] == "*":
+        return None, None  # explicit all-graphs read needs no explicit graph argument
+    return None, ("read tool %s has no single read target in %s (read_graphs is absent or "
+                  "ambiguous) — refusing to dispatch" % (name, ROUTE.get("routeFile") or ".tortoise.json"))
+
+
+def _v2_tool_call(name, args):
+    """Translate the legacy wrapper verbs to the hosted MCP v2 surface.
+
+    The live endpoint advertises 8 v2 tools; the scoped CLI path uses them with
+    the explicit repo graph for the call's read/write TIER. The UNSCOPED path
+    keeps its byte-compatible legacy requests for existing consumer fixtures.
+    """
+    args = dict(args or {})
+    effective = _effective_tool_name(name, args)
+    if effective in _GRAPH_ARGUMENT_EXCLUDED:
+        # Workspace-surface excluded tool: keep the call as-is (no graph argument).
+        return name, args
+    graph, route_err = _route_graph_for_tool(name, args)
+    if route_err:
+        sys.stderr.write("GRAPH-UNROUTED: %s\n" % route_err)
+        sys.exit(3)
+    if "graph" in args and args.get("graph") not in (None, graph):
+        sys.stderr.write("GRAPH-ROUTE-CONFLICT: arguments target %r but the repo route pins %r\n"
+                         % (args.get("graph"), graph))
+        sys.exit(4)
+    if name == "tortoise_graph_overview":
+        section = args.get("section")
+        if section == "health":
+            # v2 graph_overview accepts summary|graphs|taxonomy|choices|structure_check
+            # only (#5127 review); check_connection is the v2 credential/graph probe.
+            out = {"name": "check_connection", "arguments": {}}
+        elif section == "pointkinds":
+            # v2 graph_overview has no pointkinds section; summary carries the
+            # folded pointkinds counts (closest valid v2 stats signal).
+            out = {"name": "graph_overview", "arguments": {"section": "summary"}}
+        else:
+            out = {"name": "graph_overview", "arguments": args}
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_read_tool", out
+    if name == "tortoise_search_knowledge":
+        out = dict(args)
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_search", out
+    if name == "tortoise_get_entity":
+        out = {"id_or_url": args.get("id", "")}
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_get", out
+    if name == "tortoise_create_entity":
+        if "graph" in args and args.get("graph") is not None and args["graph"] != graph:
+            sys.stderr.write("GRAPH-ROUTE-CONFLICT: nested graph %r conflicts with repo route %r\n"
+                             % (args["graph"], graph))
+            sys.exit(4)
+        out = {"name": "create_entity", "arguments": args}
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_admin_tool", out
+    if name == "tortoise_link_entities":
+        out = {"name": "link_entities", "arguments": args}
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_write_tool", out
+    out = dict(args)
+    if graph is not None:
+        out["graph"] = graph
+    return name, out
+
 # The retirement notice a retired-but-still-answering tool appends to its payload (#3883).
 # Matched at a LINE start (the notice arrives as its own text content block, joined by `\n`), never as
 # a bare substring: a point whose CONTENT mentions retirement must not make a healthy read fail.
@@ -345,6 +735,8 @@ def _evidence_meaning(pred):
 
 
 def tool(name, args=None, allow_empty=True, empty_hint=""):
+    if ROUTE.get("kind") == "route":
+        name, args = _v2_tool_call(name, args)
     r = call("tools/call", {"name": name, "arguments": args or {}})
     if "error" in r:
         sys.stderr.write("GRAPH-TOOL-ERROR(%s): %s\n" % (name, json.dumps(r["error"])[:400]))
@@ -419,6 +811,7 @@ def tool(name, args=None, allow_empty=True, empty_hint=""):
 
 
 def main(argv):
+    _configure_route()
     if not argv:
         sys.stderr.write(__doc__ or "usage: tortoise-graph.sh <verb> …\n")
         return 2

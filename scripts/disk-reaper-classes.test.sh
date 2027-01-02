@@ -88,7 +88,8 @@ export HOME="$T/home"; mkdir -p "$HOME"
 # printed `SKIP reason=stamp-unparseable` with it set. A case must fail for the code's reason, never the
 # box's — and the `REPO`/`AGENT_INFRA_PATH` fallbacks let the entry point scan the machine's real
 # checkouts instead of the fixture.
-unset CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_TEST_NOT_OWNED REAP_DI_MARKERS REAP_DI_UNIT_DIRS \
+unset RUNNER_ROOT RUNNER_TEMP RUNNER_WORKSPACE GITHUB_WORKSPACE LP_PROC_ROOT REAP_AW_PROC_ROOT \
+      CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_TEST_NOT_OWNED REAP_DI_MARKERS REAP_DI_UNIT_DIRS \
       DISK_REAPER_REPOS REPO TORTOISE_REPO AGENT_INFRA_PATH 2>/dev/null || true
 # ⛔ THE RUNNER `_work` CLASS'S GLOBS ARE PINNED INTO THE FIXTURE, exactly as REAP_AW_ROOTS/
 # REAP_DI_ROOTS are: every case here passes `--only`, but a mutant entry point with an arm deleted can
@@ -651,6 +652,8 @@ FAILSTUB
     chmod +x "$base3/bin/git"
     out3="$(PATH="$base3/bin:$PATH" REAL_GIT="$REAL_GIT" REAP_AW_STATE_DIR="$base3/state" \
             REAP_AW_ROOTS="$root3" bash "$owner" --apply 2>&1)"
+    [ "$?" = 3 ] && grep -q 'SUMMARY .*census=unreadable' <<<"$out3"
+    case_check "$?" "unreadable git state at re-probe fails closed with exit 3"
     case_check "$([ -d "$wt3" ] && echo 0 || echo 1)" \
                "a tree whose state git cannot report AT RE-PROBE TIME is PRESERVED"
     case_check "$(grep -qF 'reason=toctou' <<<"$out3" && grep -qF 're-probe-state-unreadable' <<<"$out3" && echo 0 || echo 1)" \
@@ -1009,6 +1012,8 @@ fi
 # gitless tree (the portability seam; the real chown arm is reap-abandoned-worktrees.test.sh L4)
 # beside an aged owned gitless tree. The owned tree is reaped, the foreign one untouched, the class
 # verdict ok and the record carries not_owned=1.
+. "$HERE/reap-abandoned-worktrees.test.sh" || exit 1
+scratch_proc() { mkproc "$1/proc"; }
 case_q() { # <owner-script> <entry-point>
     local owner="$1" pass="$2" base root repo foreign owned out rc status
     base="$(newbase q)"; root="$base/scratch"; repo="$(mk_repo "$base")"
@@ -1017,12 +1022,14 @@ case_q() { # <owner-script> <entry-point>
     mkdir -p "$foreign" "$owned"
     printf 'user data\n' >"$foreign/child-user-file"
     printf 'owned data\n' >"$owned/owned-file"
+    scratch_proc "$base" || return 1
+    age_path "$foreign/child-user-file" 400; age_path "$owned/owned-file" 400
     age_path "$foreign" 400; age_path "$owned" 400
     printf '#!/usr/bin/env bash\nexit 0\n' >"$base/bin/pi-reap-worktrees.sh"
     chmod +x "$base/bin/pi-reap-worktrees.sh"
     out="$(DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
            WORKTREE_REAPER="$base/bin/pi-reap-worktrees.sh" \
-           ABANDONED_WT_REAPER="$owner" REAP_AW_TEST_NOT_OWNED="$foreign" \
+           ABANDONED_WT_REAPER="$owner" REAP_AW_PROC_ROOT="$base/proc" REAP_AW_TEST_NOT_OWNED="$foreign" \
            bash "$pass" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'Q rc=%s\n%s\n' "$rc" "$out" >&2
     status="$(cat "$base/state/disk-reaper.status" 2>/dev/null)"
@@ -1048,6 +1055,8 @@ case_r() { # <owner-script> <entry-point>
     base="$(newbase r)"; root="$base/scratch"; repo="$(mk_repo "$base")"
     mkdir -p "$root" "$base/bin" "$base/tmp"
     tree="$root/a-owned"; mkdir -p "$tree"; printf 'x\n' >"$tree/f"
+    scratch_proc "$base" || return 1
+    age_path "$tree/f" 400
     age_path "$tree" 400
     # ⛔ UID-INDEPENDENT removal failure: `chmod 555 "$root"` is bypassed by root (CAP_DAC_OVERRIDE),
     # which false-REDs this case and lets MUT_R pass BECAUSE it is already red (#3442 inverted
@@ -1060,7 +1069,7 @@ case_r() { # <owner-script> <entry-point>
     chmod +x "$base/bin/pi-reap-worktrees.sh"
     out="$(PATH="$base/bin:$PATH" TMPDIR="$base/tmp" DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
            WORKTREE_REAPER="$base/bin/pi-reap-worktrees.sh" \
-           ABANDONED_WT_REAPER="$owner" \
+           ABANDONED_WT_REAPER="$owner" REAP_AW_PROC_ROOT="$base/proc" \
            bash "$pass" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'R rc=%s\n%s\n' "$rc" "$out" >&2
     status="$(cat "$base/state/disk-reaper.status" 2>/dev/null)"
@@ -1072,6 +1081,30 @@ case_r() { # <owner-script> <entry-point>
     return $((CASE_FAIL > 0))
 }
 
+case_second_census() {
+    local owner="$1" base root repo out rc
+    base="$(newbase second)"; root="$base/scratch"; repo="$(mk_repo "$base")"
+    mkdir -p "$root/old" "$base/tmp"
+    scratch_proc "$base" || return 1
+    age_path "$root/old" 400
+    printf '. "%s"\nlp_path_held() { LP_CENSUS_UNAVAILABLE=1; return 1; }\n' "$LIVE_LIB" >"$base/fail.sh"
+    printf '#!/bin/sh\nexit 0\n' >"$base/idle"; chmod +x "$base/idle"
+    out="$(TMPDIR="$base/tmp" DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
+           WORKTREE_REAPER="$base/idle" REAP_AW_LIVE_PATHS="$base/fail.sh" \
+           ABANDONED_WT_REAPER="$owner" REAP_AW_PROC_ROOT="$base/proc" \
+           bash "$REAPER" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
+    [ "$rc" = 3 ] && [ -d "$root/old" ] && grep -q 'reason=toctou (re-probe-census-unreadable' <<<"$out" &&
+        grep -q 'SUMMARY .*census=unreadable' <<<"$out" && grep -q '^verdict_worktree=fail-closed$' "$base/state/disk-reaper.status"
+    case_check "$?" "the wrapper preserves the tree and reports the failed second census (rc=$rc)"
+    return $((CASE_FAIL > 0))
+}
+
+expect_pass "S second census failure reaches the worktree verdict" case_second_census "$AW_OWNER"
+if apply_mutation "$AW_OWNER" "$T/mut-second/reap-abandoned-worktrees.sh" '/^reprobe_unreadable()/,/^}/s/CENSUS_STATUS=unreadable/:/'; then
+    expect_fail "S mutation: dropping the unreadable summary turns the wrapper case RED" case_second_census "$T/mut-second/reap-abandoned-worktrees.sh"
+else
+    bad "S mutation could not be applied"
+fi
 expect_pass "Q a foreign-owned scratch entry does not hold the worktree class red (#4907)" case_q "$AW_OWNER" "$REAPER"
 MUT_Q='s|^        if ! owned_by_pass "\$d"; then$|        if false; then|'
 if apply_mutation "$AW_OWNER" "$T/mut-q/reap-abandoned-worktrees.sh" "$MUT_Q"; then

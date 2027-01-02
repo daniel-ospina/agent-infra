@@ -17,5 +17,12 @@ case "$*" in
     *"/protection/required_status_checks"*)
         [ -n "${STUB_GH_CONTEXTS:-}" ] && cat "$STUB_GH_CONTEXTS" 2>/dev/null
         exit "${STUB_GH_RC:-0}" ;;
+    # The reaper's PR-state reads use `--jq` expressions that emit an `@end`
+    # trailer so a complete EMPTY array is distinguishable from a partial read
+    # (#4371). Anything else answers "nothing to report" as a complete empty
+    # list, not an empty stdout (which the new gate refuses as unreadable).
+    *"pr list"*|*"pulls?state=open"*|*"commits/"*"pulls"*)
+        printf '@end\n'
+        exit "${STUB_GH_RC:-0}" ;;
 esac
 exit 0

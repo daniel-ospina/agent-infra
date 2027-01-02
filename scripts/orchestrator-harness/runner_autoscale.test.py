@@ -601,7 +601,7 @@ class Box:
             0o755,
         )
         self._write(os.path.join(self.dir, "svc.sh"), SVC_STUB.replace("__FIX__", self.dir), 0o755)
-        self.meminfo(7_500_000)
+        self.meminfo(110_000_000)
         self.alive([])
         self.busy([])
         self.pool([])
@@ -672,11 +672,11 @@ class Box:
             fh.write(body)
         os.chmod(path, mode)
 
-    def meminfo(self, available_kb: int):
+    def meminfo(self, available_kb: int, total_kb: int = 134_217_728):
         self._write(
             os.path.join(self.dir, "meminfo"),
-            f"MemTotal:      16384000 kB\nMemFree:         400000 kB\n"
-            f"MemAvailable:  {available_kb} kB\nBuffers:          1000 kB\n",
+            "MemFree:         400000 kB\n"
+            f"MemTotal:      {total_kb} kB\nMemAvailable:  {available_kb} kB\nBuffers:          1000 kB\n",
         )
 
     def alive(self, dirs):
@@ -5521,6 +5521,12 @@ def t73_real_installer_argv_contract():
 
 MUTATIONS = [
     Mutation(
+        "T80",
+        "by_mem = min(mem_slots, max(0, running) + headroom)",
+        "by_mem = max(0, running) + headroom",
+        "#5021 ignore memory reserved for future work on idle listeners",
+    ),
+    Mutation(
         "T77",
         '**report_mode(disarmed, skipped)',
         '**report_mode(False)',
@@ -7455,12 +7461,56 @@ def t76_all_repos_ceiling():
             check(rc == 0 and result["skipped_actions"] == 0, out)
             contains(out, "repair held by the shared core/memory ceiling", "memory guard")
 
-            box.meminfo(7_500_000)
+            box.meminfo(110_000_000)
             box.disk(0)
             rc, out = cli(box, "--all-repos", "--dry-run", "--json")
             result = json.loads(out)
             check(rc == 0 and result["skipped_actions"] == 1, out)
             check(all(not r["plan"] for r in result["repos"]), out)
+        finally:
+            box.destroy()
+
+
+@test("T80 #5021 idle listeners still consume CodeQL memory slots")
+def t80_codeql_memory_ceiling():
+    with Env():
+        box = Box("codeql-memory")
+        try:
+            live = box.install("gh-runner-live", "live")
+            box.alive([live])
+            box.pool([("live", "online", False, [])])
+            box.env["RUNNER_AUTOSCALE_NPROC"] = "8"
+            # At idle, MemAvailable alone would admit a second listener.
+            box.meminfo(30_000_000, total_kb=32_096 * 1024)
+            rc, out = cli(box, "--all-repos", "--dry-run", "--json")
+            result = json.loads(out)
+            check(rc == 0, out)
+            check(result["repos"][0]["ceiling"] == 1, out)
+            check(not result["repos"][0]["plan"], out)
+            # Two listeners can exist before rollout. Report the excess without removal.
+            extra = box.install("gh-runner-extra", "extra")
+            box.pool([("live", "online", False, []), ("extra", "offline", False, [])])
+            for repo_args in (("--all-repos",), ("--repo", "daniel-ospina/tortoise")):
+                rc, out = cli(box, *repo_args, "--json")
+                check(rc == 0, out)
+                contains(out, "repair held by the shared core/memory ceiling", "stopped repair")
+                check(not box.calls("systemctl-calls.log"), out)
+
+            box.alive([live, extra])
+            box.pool([("live", "online", False, []), ("extra", "online", True, [])])
+            rc, out = cli(box, "--all-repos", "--json")
+            check(rc == 0 and json.loads(out)["repos"][0]["verdict"] == "over-ceiling", out)
+            check(not box.calls("systemctl-calls.log"), out)
+
+            box.alive([])
+            box.pool([("live", "offline", False, []), ("extra", "offline", False, [])])
+            for repo_args in (("--all-repos",), ("--repo", "daniel-ospina/tortoise")):
+                rc, out = cli(box, *repo_args, "--dry-run", "--json")
+                result = json.loads(out)
+                record = result["repos"][0] if "repos" in result else result
+                check(rc == 0 and record["ceiling"] == 1, out)
+                check(len(record["would_repair"]) == 1 and not record["plan"], out)
+                check(not box.calls("systemctl-calls.log"), out)
         finally:
             box.destroy()
 

@@ -31,6 +31,11 @@
 #           normally not needed by hand — it exists for a cell you want to fix without starting.
 #   prune   reclaim the regenerable disk the lanes leave behind and report the review scratch that
 #           accumulates under /tmp. --scratch[=DAYS] also deletes scratch checkouts older than DAYS.
+#           --pins-only reclaims ONLY superseded per-commit pin worktrees under $HARNESS_PIN_DIR and
+#           returns before any cache/venv/scratch sweep: the narrow leg `harness-apply-pass.sh` calls
+#           on the clock so `check-deployed-drift --surface` does not keep grading historical pins as
+#           if they were executing surfaces (agent-infra#5146). It honours the same held-process and
+#           ownership proofs as a full prune; a pin a live process holds is always PRESERVED.
 #           A full disk is what breaks a cell FIRST. --exclude-root=PATH (repeatable, absolute) skips
 #           the per-worktree cache sweep at PATH — the seam the doctor's hygiene role uses to leave a
 #           worktree a LIVE process is sitting in alone while still reclaiming the idle ones
@@ -2659,18 +2664,175 @@ harness_apply() {
 # the live script before rewriting it — so a spawn landing in that window runs a truncated worker.
 # That window is what would make `apply --force` unsafe on the live cell it is meant to repair. A
 # rename within one filesystem is atomic, so a spawn sees the old bytes or the new ones, never half.
+# seed_rel_written <relpath> — 0 when seed_and_stamp's write set includes this source file
+# (depth-1 *.sh/*.py/*.mjs/gh-app-token plus the two nested gh shims, and gh-limit.py only when
+# its paired shim exists — the gh-limit branch removes the helper when the pair is incomplete).
+seed_rel_written() {
+  local rel="$1"
+  [ -f "$HARNESS/$rel" ] || return 1
+  case "$rel" in
+    */*)
+      case "$rel" in
+        gh-limit/gh) [ -f "$HARNESS/gh-limit/gh" ] && [ -f "$HARNESS/gh-limit.py" ] ;;
+        gh-rest/gh)  [ -f "$HARNESS/gh-rest/gh" ] ;;
+        *) return 1 ;;
+      esac ;;
+    *.sh|*.mjs|gh-app-token) return 0 ;;
+    *.py)
+      case "$rel" in
+        gh-limit.py) [ -f "$HARNESS/gh-limit/gh" ] && [ -f "$HARNESS/gh-limit.py" ] ;;
+        *) return 0 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
+
+# seed_o_declared_files — every declared file currently in $O that seed_and_stamp touches
+# (the depth-1 declared set plus the nested gh shims).
+seed_o_declared_files() {
+  local _f _b
+  for _f in "$O"/*; do
+    [ -f "$_f" ] || continue
+    _b="${_f##*/}"
+    case "$_b" in *.sh|*.py|*.mjs|gh-app-token) printf '%s\n' "$_b" ;; esac
+  done
+  [ -f "$O/gh-limit/gh" ] && printf 'gh-limit/gh\n'
+  [ -f "$O/gh-rest/gh" ] && printf 'gh-rest/gh\n'
+  return 0
+}
+
+# seed_prov_hash <record> <rel> — the hash a provenance manifest records for rel (empty if absent).
+seed_prov_hash() {
+  awk -v p="$2" '$2 == p { print $1; exit }' "$1" 2>/dev/null
+}
+
+# seed_live_sha <rel> — sha256 of $O/<rel>, or empty when unreadable.
+seed_live_sha() {
+  [ -f "$O/$1" ] || return 1
+  $SHA_CMD "$O/$1" 2>/dev/null | awk '{ print $1 }'
+}
+
+# cmd_seed_check — may seed_and_stamp safely overwrite $O? (#5146)
+#   0 = safe (no declared files, provenance check clean, or legacy stamp payload matches)
+#   1 = $O carries an edit/unrecorded change a seed would overwrite
+#   2 = cannot verify (no usable record, or no harness-provenance.sh in the pin tree)
+# The provenance check receives the SAME skip list seed_and_stamp writes with: a file the seed
+# never writes (README.md, retired/*, fixtures/*) must never read as an edit and block the seed.
+cmd_seed_check() {
+  local _o_files _stamp _want _have _rel _pv_out _pv_rc _rec_hash _live_hash
+  local _commit _gitrepo _prefix _csha _wantblob _haveblob
+  local -a _skip_list=()
+  local -a _pv_args=()
+  _o_files="$(seed_o_declared_files | sed -n '1p')"
+  if [ -z "$_o_files" ]; then
+    log_line "seed-check: no declared harness files in $O — safe to seed"
+    return 0
+  fi
+  if [ -f "$O/.harness-provenance" ]; then
+    if [ ! -f "$HARNESS/harness-provenance.sh" ]; then
+      log_line "seed-check: UNKNOWN — no harness-provenance.sh in $HARNESS to check $O"
+      return 2
+    fi
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      seed_rel_written "$_rel" || _skip_list+=(--skip "$_rel")
+    done < <(cd "$HARNESS" && find . -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
+    _pv_args=(check --o "$O" --src "$HARNESS")
+    _pv_out="$(bash "$HARNESS/harness-provenance.sh" "${_pv_args[@]}" ${_skip_list[@]+"${_skip_list[@]}"} 2>&1)"; _pv_rc=$?
+    [ -n "$_pv_out" ] && printf '%s\n' "$_pv_out"
+    if [ "$_pv_rc" -ne 0 ]; then return "$_pv_rc"; fi
+    # ⛔ THE MIRROR LOOP DELETES DECLARED FILES THE PIN TREE NO LONGER SHIPS. `check --src` narrows to
+    # the CURRENT source's files, so a retired/hand-placed declared file in $O is invisible to it and
+    # would be removed without proof. Require every such file to be recorded with its live hash.
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      seed_rel_written "$_rel" && continue
+      _rec_hash="$(seed_prov_hash "$O/.harness-provenance" "$_rel")"
+      _live_hash="$(seed_live_sha "$_rel" || true)"
+      if [ -z "$_rec_hash" ]; then
+        log_line "seed-check: UNCOMMITTED-EDIT $_rel — declared file absent from the pin tree and from the provenance record; the seed would delete it"
+        return 1
+      fi
+      if [ "$_rec_hash" != "$_live_hash" ]; then
+        log_line "seed-check: UNCOMMITTED-EDIT $_rel — declared file absent from the pin tree and changed since the record (recorded ${_rec_hash:0:12}, live ${_live_hash:0:12}); the seed would delete it"
+        return 1
+      fi
+    done < <(seed_o_declared_files)
+    return 0
+  fi
+  _stamp="$O/.agent-infra-stamp.json"
+  if [ -f "$_stamp" ]; then
+    _want="$(sed -n 's/.*"payloadSha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_stamp" 2>/dev/null | sed -n '1p')"
+    if [ -z "$_want" ] || [ "$_want" = UNKNOWN ]; then
+      log_line "seed-check: UNKNOWN — legacy stamp at $_stamp carries no payload hash"
+      return 2
+    fi
+    _have="$(o_payload_hash)"
+    if [ -z "$_have" ]; then
+      log_line "seed-check: UNKNOWN — cannot hash $O/*.sh to verify the legacy stamp"
+      return 2
+    fi
+    if [ "$_want" != "$_have" ]; then
+      log_line "seed-check: UNCOMMITTED-EDIT or unrecorded change — legacy stamp payload ${_want:0:12} != live ${_have:0:12}"
+      return 1
+    fi
+    # The legacy stamp's fold covers only *.sh (the writers' contract). Every other declared file the
+    # seed would overwrite or delete must be byte-identical to the pin tree OR to the stamp's recorded
+    # commit; otherwise it is an edit/unrecorded byte the seed would destroy.
+    _commit="$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_stamp" 2>/dev/null | sed -n '1p')"
+    _gitrepo="$(git -C "$HARNESS" rev-parse --show-toplevel 2>/dev/null || true)"
+    _prefix="$(git -C "$HARNESS" rev-parse --show-prefix 2>/dev/null || true)"
+    _csha=""
+    if [ -n "$_gitrepo" ] && [ -n "$_commit" ] && [ "$_commit" != UNKNOWN ]; then
+      _csha="$(git -C "$_gitrepo" rev-parse --verify --quiet "${_commit}^{commit}" 2>/dev/null || true)"
+    fi
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      case "$_rel" in *.sh) continue ;; esac
+      if seed_rel_written "$_rel" && cmp -s "$HARNESS/$_rel" "$O/$_rel"; then continue; fi
+      if [ -n "$_csha" ]; then
+        _wantblob="$(git -C "$_gitrepo" rev-parse --verify --quiet "${_csha}:${_prefix}${_rel}" 2>/dev/null || true)"
+        _haveblob="$(git -C "$_gitrepo" hash-object -- "$O/$_rel" 2>/dev/null || true)"
+        if [ -n "$_wantblob" ] && [ "$_wantblob" = "$_haveblob" ]; then continue; fi
+        if [ -n "$_wantblob" ]; then
+          log_line "seed-check: UNCOMMITTED-EDIT $_rel — differs from both the pin tree and the stamp's recorded commit ${_csha:0:12}"
+          return 1
+        fi
+      fi
+      log_line "seed-check: UNKNOWN — cannot prove $_rel is the stamp's recorded bytes (stamp commit '${_commit:-<absent>}' does not resolve in $HARNESS); refusing to overwrite/delete it"
+      return 2
+    done < <(seed_o_declared_files)
+    log_line "seed-check: legacy stamp payload matches $O/*.sh and other declared files are the pin tree's or the recorded commit's — safe to seed"
+    return 0
+  fi
+  log_line "seed-check: UNKNOWN — $O carries no .harness-provenance and no .agent-infra-stamp.json, so no edit check is possible"
+  return 2
+}
+
 seed_and_stamp() {
   local src f tmp n=0
   mkdir -p "$O/logs" "$O/state" || die "cannot create state dir $O"
   [ -d "$HARNESS" ] || die "no harness at $HARNESS to seed \$O from"
-  for src in "$HARNESS"/*.sh; do
+  # ⛔ THE SHIPPED SURFACE IS THE DECLARED SET, NOT `*.sh` ALONE (agent-infra#5146). Seeding only
+  # `*.sh` (plus a hand-curated list of helpers) left a box at the pin while $O missed every newly
+  # shipped `.py`/`.mjs` driver and kept every retired one — check-deployed-drift.sh compares the
+  # depth-1 set `*.sh, *.py, *.mjs, gh-app-token`, so the launcher's seed produced a copy its own
+  # drift instrument grades red. Copy the WHOLE declared depth-1 set (nested gh shims stay below),
+  # preserving the source mode with cp -p; the special seed_one blocks below keep their existing
+  # +x behaviour for the shim layers.
+  for src in "$HARNESS"/*; do
     [ -f "$src" ] || continue
-    f="$(basename "$src")"; tmp="$O/.seed-$f.$$"
+    f="${src##*/}"
+    case "$f" in
+      *.sh|*.py|*.mjs|gh-app-token) ;;
+      *) continue ;;
+    esac
+    tmp="$O/.seed-$f.$$"
     cp -p "$src" "$tmp" || die "cannot stage $f into $O — free space ($0 prune)"
     mv -f "$tmp" "$O/$f" || { rm -f "$tmp"; die "cannot install $f into $O"; }
     n=$((n + 1))
   done
-  [ "$n" -gt 0 ] || die "no *.sh scripts in $HARNESS — nothing to seed into $O"
+  [ "$n" -gt 0 ] || die "no shipped harness files in $HARNESS — nothing to seed into $O"
   # ── ONE stage-then-rename helper for the shim layers (#1988, #2039) ───────────────────────────
   # A `gh` shim may be EXECUTED at any moment by a live lane, so a plain `cp` (which truncates before
   # it writes) has a window in which a call reads a half-written shim — and a truncation at a
@@ -2751,11 +2913,43 @@ seed_and_stamp() {
   fi
   # ⛔ MIRROR, do not merely overlay. `orch-loop.sh`/`merge-one.sh` invoke workers BY NAME from $O, so a
   # script RENAMED upstream would leave its old copy live in $O and still invocable — the record would
-  # describe the harness while the cell ran a worker the harness no longer ships.
-  for f in "$O"/*.sh; do
+  # describe the harness while the cell ran a worker the harness no longer ships. Mirror the WHOLE
+  # declared depth-1 set, not `*.sh` alone (agent-infra#5146): a retired `.py`/`.mjs` or `gh-app-token`
+  # left behind is named by check-deployed-drift.sh as present-but-not-shipped forever.
+  for f in "$O"/*; do
     [ -f "$f" ] || continue
-    [ -f "$HARNESS/$(basename "$f")" ] || { rm -f "$f"; log_line "seed: removed stale $(basename "$f") — the harness no longer ships it"; }
+    case "${f##*/}" in
+      *.sh|*.py|*.mjs|gh-app-token) ;;
+      *) continue ;;
+    esac
+    [ -f "$HARNESS/${f##*/}" ] || { rm -f "$f"; log_line "seed: removed stale ${f##*/} — the harness no longer ships it"; }
   done
+  # ⛔ WRITE THE PREFERRED RECORD FIRST, NOT THE LEGACY STAMP FIRST (review of #5146). recording the
+  # stamp first and dying on a provenance failure left the stamp naming the NEW commit while the
+  # preferred .harness-provenance still named the OLD one — two records disagreeing about the same
+  # bytes, the exact state this leg exists to prevent. `harness-provenance.sh write` also refreshes an
+  # EXISTING legacy stamp atomically from the same facts, so a failure here leaves BOTH records on
+  # the old commit; stamp_write then creates/refreshes the stamp on fresh boxes from the same facts.
+  if [ -f "$HARNESS/harness-provenance.sh" ]; then
+    local _rel _pv_out _pv_rc
+    local -a _skip_list=()
+    local -a _pv_args=()
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      seed_rel_written "$_rel" || _skip_list+=(--skip "$_rel")
+    done < <(cd "$HARNESS" && find . -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
+    _pv_args=(write --o "$O" --src "$HARNESS")
+    [ -n "${HARNESS_REPO:-}" ] && _pv_args+=(--repo "$HARNESS_REPO")
+    [ -n "${HARNESS_REF:-}" ] && _pv_args+=(--ref "$HARNESS_REF")
+    _pv_out="$(bash "$HARNESS/harness-provenance.sh" "${_pv_args[@]}" ${_skip_list[@]+"${_skip_list[@]}"} 2>&1)"; _pv_rc=$?
+    if [ "$_pv_rc" -ne 0 ]; then
+      # ⛔ NOT A WARNING (review of #5146): check-deployed-drift PREFERS this record, so a stale
+      # .harness-provenance over a correctly seeded $O reports the old commit forever (and makes the
+      # convergence leg's o_recorded_commit keep failing). Die rather than leave two records that
+      # disagree about the same bytes.
+      die "$O/.harness-provenance could NOT be written from $HARNESS (rc=$_pv_rc) — refusing to leave a stale preferred record: $(printf '%s' "$_pv_out" | tr '\n' ' ' | cut -c1-160)"
+    fi
+  fi
   stamp_write || die "cannot record the harness provenance at $STAMP"
 }
 
@@ -3167,11 +3361,73 @@ sup_env_file_carries() {
   [ -n "$(printf '%s' "$v" | tr -d '[:space:]')" ]
 }
 
+# Use Codex's login parser for schema compatibility. It reports a loaded
+# ChatGPT record even with blank tokens, so check token presence separately.
+sup_codex_oauth_present() {
+  [ -f "$1" ] || return 1
+  python3 - "$1" 2>/dev/null <<'PYEOF_CODEX'
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+
+path = Path(sys.argv[1])
+try:
+    with path.open(encoding="utf-8") as auth_file:
+        auth = json.load(auth_file)
+    tokens = auth.get("tokens") if isinstance(auth, dict) else None
+    if not isinstance(tokens, dict) or any(
+        not isinstance(tokens.get(field), str) or not tokens[field].strip()
+        for field in ("id_token", "access_token", "refresh_token")
+    ):
+        sys.exit(1)
+    candidates = (
+        "codex", "/usr/local/bin/codex",
+        "/usr/local/nvm/versions/node/v24.21.0/bin/codex",
+        str(Path.home() / ".local/bin/codex"), "/opt/homebrew/bin/codex",
+    )
+    if "CODEX_BIN" in os.environ:
+        candidates = (os.environ["CODEX_BIN"],)
+    binary = next((found for item in candidates if item and (found := shutil.which(item))), None)
+    if binary is None:
+        sys.exit(1)
+    # Honor Codex's store settings so this check sees the login a lane sees.
+    with subprocess.Popen(
+        [binary, "login", "status"],
+        env=dict(os.environ, CODEX_HOME=str(path.parent)),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as status:
+        try:
+            output, _ = status.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(status.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            sys.exit(1)
+        sys.exit(0 if status.returncode == 0 and b"Logged in using ChatGPT" in output.splitlines() else 1)
+except (OSError, ValueError, RecursionError):
+    sys.exit(1)
+PYEOF_CODEX
+}
+
 # check_provider_store <provider> — the gate. Refuses a box with NO usable stored credential and NO
 # delivered one; otherwise states which source the credential comes from (silence is how the measured
 # box read healthy for hours).
 check_provider_store() {
-  local prov="${1:-deepseek}" auth st var
+  local prov="${1:-deepseek}" auth st var codex_auth
+  if [ "$prov" = codex ]; then
+    codex_auth="${CODEX_HOME:-$CELL_HOME/.codex}/auth.json"
+    if sup_codex_oauth_present "$codex_auth"; then
+      log_line "ok: Codex reports a ChatGPT login and OAuth token fields are present in $codex_auth (live authentication is checked by lane preflight)"
+      return 0
+    fi
+    log_line "      no usable Codex OAuth record in $codex_auth (missing, unreadable, or invalid)"
+  fi
   auth="$CELL_HOME/.pi/agent/auth.json"
   st="$(sup_store_state "$auth" "$prov")"
   sup_store_warn_other_invalid "$auth" "$prov"
@@ -3203,6 +3459,9 @@ check_provider_store() {
     log_line "      To make it durable (a launch that sources nothing still answers): re-run the bring-up,"
     log_line "      which materialises the store from \$ENV_FILE: HOME=\$HOME CELL_HOME=\$CELL_HOME bash cloud-cell-bringup.sh --check"
     return 0
+  fi
+  if [ "$prov" = codex ]; then
+    die "this box CANNOT ANSWER A PROMPT: no usable Codex OAuth record in $codex_auth, no usable 'codex' credential in $auth ($st), and $ENV_FILE carries no CODEX_API_KEY. Sign in as the cell user with codex login or supply CODEX_API_KEY in $ENV_FILE."
   fi
   die "this box CANNOT ANSWER A PROMPT, so 'check' must not certify it: the provider credential store at $auth has no usable '$prov' credential ($st), and $ENV_FILE carries no ${var:-provider key} to repair it from. A lane reads the STORE first and then the environment, so with neither it exits with 'No API key found for $prov' — a ~300-byte log and no process, which a launch verifier reads as a successful launch (agent-infra#2024). FIX: put ${var:-the provider key}=<the key> in $ENV_FILE and re-run the bring-up (it materialises the store from the box's own keys.env — never from the repo or a template), then re-run this check. An ambient export is NOT a substitute: tmux serves a worker the SERVER's environment, so a key that lives only in your shell does not reach the lane."
 }
@@ -3303,7 +3562,9 @@ cmd_check() {
     fi
   fi
   models_json="$CELL_HOME/.pi/agent/models.json"
-  if ! command -v jq >/dev/null 2>&1; then
+  if [ "$lane_provider" = codex ]; then
+    log_line "      lane model: $lane_provider/$lane_model — NOT VERIFIED (resolved by the Codex model catalog at launch; channel: $lane_chan)"
+  elif ! command -v jq >/dev/null 2>&1; then
     log_line "      lane model: $lane_provider/$lane_model — NOT VERIFIED (jq missing, so $models_json cannot be read; channel: $lane_chan)"
   elif [ ! -f "$models_json" ]; then
     log_line "      lane model: $lane_provider/$lane_model — NOT VERIFIED (no $models_json on this box; channel: $lane_chan)"
@@ -5932,21 +6193,25 @@ pin_held_by_process() {
 }
 
 cmd_prune() {
-  local caches_only=0 do_scratch=0 days="$SCRATCH_DAYS" a
+  local caches_only=0 do_scratch=0 pins_only=0 days="$SCRATCH_DAYS" a
   EXCLUDE_ROOTS=""
   for a in "$@"; do
     case "$a" in
       --caches) caches_only=1 ;;
+      --pins-only) pins_only=1 ;;
       --exclude-root=*) case "${a#*=}" in
                           /*) exclude_root_add "${a#*=}" ;;
                           *) die "prune: --exclude-root needs an ABSOLUTE path (got '${a#*=}'): a relative one would be resolved against whatever directory the caller happened to be in" ;;
                         esac ;;
       --scratch) do_scratch=1 ;;
       --scratch=*) do_scratch=1; days="${a#*=}" ;;
-      *) die "usage: $0 prune [--caches] [--exclude-root=PATH]… [--scratch[=DAYS]]" ;;
+      *) die "usage: $0 prune [--caches] [--pins-only] [--exclude-root=PATH]… [--scratch[=DAYS]]" ;;
     esac
   done
   case "$days" in ''|*[!0-9]*) die "prune: DAYS must be a number (got '$days')";; esac
+  if [ "$pins_only" = 1 ] && { [ "$caches_only" = 1 ] || [ "$do_scratch" = 1 ]; }; then
+    die "prune: --pins-only reclaims ONLY superseded pins and cannot be combined with --caches/--scratch — run them as separate passes"
+  fi
   local before after mb r root d active_pin d_real live_root pin_root skip
   # (0) Harness pins superseded by the current one. `apply` names each pin by its commit, so a main
   # advance leaves the previous pin behind; only the path $HARNESS_PIN_FILE names is kept. Without this
@@ -6042,6 +6307,10 @@ cmd_prune() {
       done
     fi
   fi
+  if [ "$pins_only" = 1 ]; then
+    log_line "prune: --pins-only — superseded pin pass complete; caches, lane venvs and scratch were NOT touched"
+    return 0
+  fi
   before="$(free_mb "$CELL_HOME")"
   tmux has-session -t "$SESSION" 2>/dev/null && log_line "warn: a controller is running — a pruned venv makes the lane using it re-resolve its deps"
   for r in "$REPO" "$HARNESS_REPO"; do
@@ -6117,6 +6386,7 @@ case "${1:-status}" in
   start)   cmd_start ;;
   apply)   shift; cmd_apply "$@" ;;
   prune)   shift; cmd_prune "$@" ;;
+  seed-check) cmd_seed_check ;;
   stop)    shift; cmd_stop "$@" ;;
   status)  cmd_status ;;
   logs)    cmd_logs ;;
@@ -6124,5 +6394,5 @@ case "${1:-status}" in
   merge)   shift; cmd_merge "$@" ;;
   reap)    shift; cmd_reap "$@" ;;
   hygiene) shift; cmd_hygiene "$@" ;;
-  *) log_line "usage: $0 check|start|stop [--force]|status|capacity|logs|apply|prune|doctor|merge|reap|hygiene"; exit 2 ;;
+  *) log_line "usage: $0 check|start|stop [--force]|status|capacity|logs|apply|prune|doctor|merge|reap|hygiene|seed-check"; exit 2 ;;
 esac

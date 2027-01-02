@@ -4290,6 +4290,75 @@ brief_gate_run() { # brief_gate_run <brief-file> <role> [round]
     BRIEF_GATE_CALLER="${BRIEF_GATE_CALLER:-spawn-gate}" bash "$lib" --check "$f" "$role" "$round"
   fi
 }
+_sg_lane_env_files() {
+  local _f="" _h="${HOME:-}" _ch="${CELL_HOME:-}"
+  if [ -n "${ENV_FILE:-}" ]; then
+    if [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ]; then
+      printf '%s\n' "$ENV_FILE"
+    fi
+    return 0
+  fi
+  while [ "${#_h}" -gt 1 ] && [ "${_h%/}" != "$_h" ]; do _h="${_h%/}"; done
+  while [ "${#_ch}" -gt 1 ] && [ "${_ch%/}" != "$_ch" ]; do _ch="${_ch%/}"; done
+  for _f in "${_h:+${_h%/}/keys.env}" "${_h:+${_h%/}/pi-keys.env}"; do
+    [ -n "$_f" ] && [ -f "$_f" ] && [ -r "$_f" ] && printf '%s\n' "$_f"
+  done
+  if [ -n "$_ch" ] && [ "$_ch" != "$_h" ]; then
+    _f="${_ch%/}/keys.env"
+    [ -f "$_f" ] && [ -r "$_f" ] && printf '%s\n' "$_f"
+  fi
+  return 0
+}
+
+_sg_resolve_lane_env_pair() {
+  local _f="" _pair="" _pv="" _mv=""
+  _sg_fp=""
+  _sg_fm=""
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    _pair="$( (
+      unset PI_LANE_PROVIDER PI_LANE_MODEL
+      set -a
+      # shellcheck disable=SC1090
+      . "$_f" >/dev/null 2>&1 || true
+      printf 'P=%s\nM=%s\n' "${PI_LANE_PROVIDER:-}" "${PI_LANE_MODEL:-}"
+    ) 2>/dev/null || true )"
+    _pv="$(printf '%s\n' "$_pair" | sed -n '1s/^P=//p' | tr -d '\r')"
+    _mv="$(printf '%s\n' "$_pair" | sed -n '2s/^M=//p' | tr -d '\r')"
+    case "$_pv" in ''|*[[:space:]]*) _pv="" ;; esac
+    case "$_mv" in ''|*[[:space:]]*) _mv="" ;; esac
+    if [ -n "$_pv" ]; then
+      if [ "$_pv" != "$_sg_fp" ]; then
+        _sg_fm=""
+      fi
+      _sg_fp="$_pv"
+    fi
+    [ -n "$_mv" ] && _sg_fm="$_mv"
+  done <<EOF
+$(_sg_lane_env_files)
+EOF
+}
+
+_sg_extract_provider_key() {
+  local _prov="${1:-}" _kvar="" _f="" _v="" _out=""
+  _kvar="$(printf '%s' "$_prov" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' '_')_API_KEY"
+  case "$_kvar" in _API_KEY|[0-9]*|*[!A-Za-z0-9_]*) return 0 ;; esac
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    _v="$( (
+      set -a
+      # shellcheck disable=SC1090
+      . "$_f" >/dev/null 2>&1 || true
+      eval 'printf "%s" "${'"$_kvar"':-}"'
+    ) 2>/dev/null || true )"
+    [ -n "$_v" ] && _out="$_v"
+  done <<EOF
+$(_sg_lane_env_files)
+EOF
+  [ -n "$_out" ] && printf '%s' "$_out"
+  return 0
+}
+
 run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   local t="$1" log="$2" prompt="$3" label="${4:-agent}" pid w rc l start elapsed was_m jobctl _lb_sh _lb_wall _lb_res _lb_why _ra_is_readonly=0
   # ── IS THIS SPAWN A READ-ONLY REVIEWER? (agent-infra#4416) ─────────────────────────────────────
@@ -4730,9 +4799,23 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # written immediately before the `pi` spawn, after every gate that can still refuse — see
   # `lane_registry_begin`'s neighbouring comment. `lane-exec.sh` and `merge-one.sh` emit theirs at their
   # own launch points, where nothing after them can refuse.
-  local lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-deepseek-flash}"
-  if [ "$lane_provider" = "codex" ] && [ -z "${PI_LANE_MODEL:-}" ]; then
-    lane_model="gpt-6.2-sol"
+  local lane_provider="${PI_LANE_PROVIDER:-}" lane_model="${PI_LANE_MODEL:-}"
+  if [ -z "$lane_model" ]; then
+    local _sg_fp="" _sg_fm="" _sg_fp_eff=""
+    _sg_resolve_lane_env_pair
+    if [ -z "$lane_provider" ]; then
+      lane_provider="${_sg_fp:-deepseek}"
+    fi
+    _sg_fp_eff="${_sg_fp:-deepseek}"
+    if [ -n "$_sg_fm" ] && [ "$_sg_fp_eff" = "$lane_provider" ]; then
+      lane_model="$_sg_fm"
+    elif [ "$lane_provider" = "codex" ]; then
+      lane_model="gpt-6.2-sol"
+    else
+      lane_model="deepseek-flash"
+    fi
+  elif [ -z "$lane_provider" ]; then
+    lane_provider="deepseek"
   fi
   # ⛔ THE AGENT GETS ITS OWN PROCESS GROUP AND NONE OF ITS CHILDREN OUTLIVE THE TURN (#2163).
   # A `pi` that has finished its turn can leave tool children behind, and a wrapper that merely
@@ -4863,6 +4946,8 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
               _pf_remedy="This does NOT clear by waiting: there is no pi on this box's PATH — install/repair the harness on the box before re-dispatching." ;;
             codex-missing)
               _pf_remedy="This does NOT clear by waiting: there is no codex binary on this box (checked CODEX_BIN, PATH, /usr/local/bin/codex, nvm, ~/.local/bin/codex, /opt/homebrew/bin/codex) — install @openai/codex before re-dispatching." ;;
+            codex-rate-limited)
+              _pf_remedy="Wait for the Codex account reset (resets_at, Unix seconds) or use an account with available quota. For a manual hold, check with its operator." ;;
             misconfigured)
               _pf_remedy="This does NOT clear by waiting: the lane's model/provider PAIR is empty, so no box could run it — fix the dispatch, not the box." ;;
             stale-code)
@@ -5229,6 +5314,17 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   AGENT_STARTED=1
   (
     unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY
+    _ra_kvar="$(printf '%s' "$lane_provider" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' '_')_API_KEY"
+    case "$_ra_kvar" in
+      _API_KEY|[0-9]*|*[!A-Za-z0-9_]*) : ;;
+      *)
+        eval '_ra_kval="${'"$_ra_kvar"':-}"'
+        if [ -z "$_ra_kval" ]; then
+          _ra_kval="$(_sg_extract_provider_key "$lane_provider")"
+          [ -n "$_ra_kval" ] && export "$_ra_kvar=$_ra_kval"
+        fi
+        ;;
+    esac
     if [ "$lane_provider" = "codex" ]; then
       _ra_codex_bin="${CODEX_BIN:-codex}"
       if ! command -v "$_ra_codex_bin" >/dev/null 2>&1; then

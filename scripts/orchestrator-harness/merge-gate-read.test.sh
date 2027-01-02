@@ -1132,6 +1132,8 @@ for _ent in "$_m_dir"/*; do
   [ -e "$_ent" ] || [ -L "$_ent" ] || continue
   ln -sf "$_ent" "$TMP/mut-step4/"
 done
+mkdir -p "$TMP/lib"
+cp "$HERE/../lib/closure-proof.py" "$TMP/lib/closure-proof.py"
 rm -f "$TMP/mut-step4/merge-one.sh"
 MUT_STEP4="$TMP/mut-step4/merge-one.sh"
 python3 - "$MERGE" "$MUT_STEP4" <<'EOP'

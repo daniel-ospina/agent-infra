@@ -209,7 +209,7 @@ if [ "${1:-}" = "-p" ]; then
   # not discriminate. This marker leaves the fence readable.
   [ -f "$S/pfail-ppid" ] && [ "$fmt" != "lstart=" ] && exit 1
   if [ "$fmt" = "lstart=" ]; then
-    if [ -f "$S/lstart.$pid" ]; then cat "$S/lstart.$pid"; else printf 'Mon Jan  1 00:00:00 2020'; fi
+    if [ -f "$S/lstart.$pid" ]; then cat "$S/lstart.$pid"; else printf 'Wed Jan  1 00:00:00 2020'; fi
     exit 0
   fi
   if [ -f "$S/args.$pid" ]; then cat "$S/args.$pid"; else printf '1 (init)\n'; fi

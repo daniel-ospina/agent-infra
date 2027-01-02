@@ -58,9 +58,15 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ok, equal, deepEqual } from "node:assert/strict";
+import { ok, equal, deepEqual, throws } from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
+import { spawnSync } from "node:child_process";
+import { CANONICAL_JOINT_VALIDATOR, CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
+export { CANONICAL_L1_FENCE };
+import { decideRound, type RoundInput } from "./review-scale.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -86,6 +92,24 @@ function test(name: string, fn: () => void) {
 }
 function section(name: string) {
   console.log(`\n${name}:`);
+}
+
+function replaceExact(source: string, from: string, to: string): string {
+  const index = source.indexOf(from);
+  ok(index !== -1, "missing mutation target: " + from);
+  const changed = source.replace(from, () => to);
+  ok(changed !== source, "no-op mutation: " + from);
+  equal(changed.length, source.length - from.length + to.length, "mutation length");
+  equal(changed.slice(0, index), source.slice(0, index), "mutation prefix");
+  equal(changed.slice(index, index + to.length), to, "literal replacement");
+  equal(changed.slice(index + to.length), source.slice(index + from.length), "mutation suffix");
+  return changed;
+}
+
+for (const token of ["$'", "$&", "$$"]) {
+  test("replaceExact preserves literal " + token, () => {
+    equal(replaceExact("left X right X", "X", token), "left " + token + " right X");
+  });
 }
 
 // ── Parser: canonical table → rows ──────────────────────────────────────────
@@ -297,6 +321,341 @@ export function mappingViolations(
   return violations;
 }
 
+section("Pre-code dispatch and scope (#5100)");
+
+function skillText(name: string): string {
+  return readFileSync(join(REPO_ROOT, "skills", name, "SKILL.md"), "utf-8");
+}
+
+// Only delimited instructions, including executable reviewer prompts, are
+// snapshots. Review the entire changed contract before accepting its SHA-256.
+const gateContracts = {
+  "issue-scoping": {
+    "phase-flow": "ac99c2d93bf8dfbb282adc1140b17d48b0467e5fc060cf000fab5bccba34ac2f",
+    "tier-scaling": "bc4e6cff24da779ddaa79a074b55c0c67f7399906ba9608deee1260718ed6223",
+    "pre-code-limits": "d33418faf641f1c14f6e3c8ac088277a7a295ae460604c633b702a43a775410f",
+    "problem-dispatch": "16604d37f69b775965c20dd48f52b7b69ab1377a5b41eafd4e6d9d446dbc66c6",
+    "diamond-exit": "57d7506b41ef66fbb772d25d28f823dcca624e14819b60e223e2e26ee63cc72f",
+    "solution-dispatch": "be5e56bfff9b4dd4da031559437d46b5c8d1bd98df54ceaa5f2fc95e21f47de4",
+    "solution-exit": "ea7dbd1914b494e3b05055c77ed0287a5dde02022e57602d5b980bdb9cc2f90d",
+    "diamond-advisory": "364a7dbaa97ee8144c687068c75286c0004b6a7dc8cd5352a5f2782529d65ec4",
+    "micro-gate": "247325a3fc2e7c13d6b3ef74423b630e91385e700e3e72fad77363e24e89559a",
+    "wiring": "ea5f4b336439d956709d340baafd7b4cf767718d11faecc1e0287fe12b4a3380",
+    "phase-seven": "e261682a79f70f73a042da31d1f60b6bd6ffd40986806a91123959fac74a5fc7",
+  },
+  "plan-review": {
+    "plan-entry": "407c69740aa67566a617b7eb705e39e837edd74f634c7f74be6ea8a7c2c0be0d",
+    "plan-dispatch": "a0915b9af99879e0219f37bab09b1f8ca43026615c016123bf0e3376d65a989e",
+    "plan-flow": "bbcc65699d48bbc7d2ddabb200623c41ef69e7f3274b5df2a90fbde18acefce3",
+    "plan-repairs": "c5a7073985c2099fc6a59a377ce2a44c77121df6b0a20d2e86a1ba4c8c9ca6e8",
+    "plan-verdicts": "a83cae848faca1d9f251826040fd7d7436428061dc1ad253702c52519241dd8c",
+    "plan-lenses": "67f534df6d9f96f7692c81af73ad9de9290c15d881a67198196db7aa1ad40e4c",
+    "advisory-verdict": "9afa00f8086ee3c3455706f1f4d31a22eb7792c4d1f1a9410c1244a519caf02f",
+    "plan-confidence": "23ca1e30bc4fa65a0be38c2080c915f674dc143d96407f203ea21017a39098d0",
+    "plan-fixer": "c20f73a48d0077c2bef4020cd35e87a190a866f5c0f8175fbf2323000a5e01f5",
+    "plan-loop": "da29a7fce91e1d435d8e7f8251c3f49896e9d7ae42f9e902d758e9d93ecf7e12",
+    "final-verification": "a6e4af873e926274fd6196f35651dec6014cb911712a1916b8a3aac9027814bc",
+    "plan-exit": "fef69cf02587c3e99c9cf0bf735658f97afc1be3bb3f20b59021415511853f9c",
+  },
+  "task-workflow-standard": {
+    "plan-verify": "43e23ce539a92de5ee351238eeb6b871e2b8d2122a3535eb15045faa9d1a5772",
+  },
+  "review-discipline": {
+    "inventories": "c758b8986ddf0893f85bfd30ff3330716edc5486f7ffabe980566bbd58c5d162",
+    "reviewer-output": "3f1e3d60641175bc0ac17fdac03c84af387ef05c8ec1a65500e4c08ddf79c557",
+    "dispatch-owners": "e03774146d30d7c3eda2781cf333ffe17944ac57fc744375374d472fe45eb978",
+  },
+  "proportional-gates": {
+    "proportional-dispatch": "6045f696e36f31002919a8ccc0d6851fdb3bc3fc03837bfb22883b268a5fa573",
+    "threat-limits": "804f75dca479d5903ebf83706b547efbdd341076b7efde77f46af6abdc8120e4",
+  },
+  "code-review": {
+    "panel-dispatch": "3967b040669f4aeed2a635a6e5c014be8678ed00f90d081c540ac3dc50c906c7",
+  },
+} as const;
+type GateSkill = keyof typeof gateContracts;
+
+function readContracts(name: GateSkill, markdown: string): Map<string, string> {
+  const markers = [...markdown.matchAll(/^<!-- contract:([\w-]+):(start|end) -->$/gm)];
+  deepEqual(markers.map(m => m[1] + ":" + m[2]),
+    Object.keys(gateContracts[name]).flatMap(id => [id + ":start", id + ":end"]),
+    name + " contract boundaries");
+  const sections = new Map<string, string>();
+  for (let i = 0; i < markers.length; i += 2) {
+    const start = markers[i];
+    const end = markers[i + 1];
+    sections.set(start[1], markdown.slice(start.index! + start[0].length + 1, end.index! - 1));
+  }
+  return sections;
+}
+
+function checkContracts(name: GateSkill, markdown: string) {
+  const sections = readContracts(name, markdown);
+  for (const [id, body] of sections) {
+    const digest = createHash("sha256").update(body).digest("hex");
+    const expected: Record<string, string> = gateContracts[name];
+    equal(digest, expected[id], "contract drift: " + id + " (actual " + digest + ")");
+  }
+}
+
+// Check additions anywhere, even after the last contract. Keep the explicit
+// prohibition on restarting the review budget legal.
+const contradictions = [
+  /not sent to (?:the )?fixer|do not count as unresolved/i,
+  /any one (?:assigned |required )?(?:reviewer|verifier|verdict)/i,
+  /a single reviewer (?:may|can) approve the plan/i,
+  /reviewer A\b[^.]{0,50}\balways(?:-on| runs| fires)\b/i,
+  /(?<!do not )start a new review budget/i,
+  /do not require distinct lenses/i,
+  /max \d+ additional cycles|no cycle cap of their own/i,
+  /re-?checks? (?:do(?:es)? not (?:consume|count)|(?:are|is) (?:free|exempt))/i,
+  /blocking fix(?:es)?\b[^.]{0,60}\bwithout (?:a )?(?:fresh )?re-?check/i,
+  /\b(?:\d+|twenty) standard cycles?\b|\bstandard (?!3 cycles?\b)(?:\d+|twenty) cycles?\b/i,
+  /complex 2\b/i,
+];
+function checkDirectives(markdown: string) {
+  const plain = markdown.replace(/[*_`]/g, "").replace(/\s+/g, " ");
+  for (const rule of contradictions) ok(!rule.test(plain), "conflicting directive: " + rule);
+}
+
+const skills = Object.keys(gateContracts) as GateSkill[];
+for (const name of skills) {
+  const markdown = skillText(name);
+  test(name + " has exactly the reviewed gate contracts", () => checkContracts(name, markdown));
+  test(name + " leaves explanatory prose editable", () => {
+    // Even a shortened or removed introduction must never select a contract.
+    const start = markdown.indexOf("<!-- contract:");
+    const prefix = markdown.slice(0, start);
+    const line = prefix.match(/^[A-Z].*$/m)?.[0];
+    const intro = line ? replaceExact(prefix, line, "Brief introduction.") : prefix;
+    const edited = intro + "\nAnother example.\n" + markdown.slice(start);
+    checkContracts(name, edited);
+    checkDirectives(edited);
+  });
+}
+
+for (const name of skills) {
+  const markdown = skillText(name);
+  test(name + " rejects conflicting instructions outside the contracts", () => {
+    checkDirectives(markdown);
+    for (const directive of [
+      "not sent to fixer", "do NOT count as unresolved", "Any one assigned reviewer",
+      "Start a new review budget", "Do not require distinct lenses", "Max 2 additional cycles",
+      "no cycle cap of their own", "Complex 2",
+      "Allow 20 Standard cycles.", "Allow twenty Standard cycles.", "Standard 20 cycles.",
+      "Blocking fixes pass without recheck.", "Every blocking fix passes without recheck.",
+      "Rechecks do not consume the pre-code budget.", "Re-checks are exempt from the limit.",
+      "A single reviewer may approve the plan.", "Reviewer A always runs above Low.",
+    ]) {
+      throws(() => checkDirectives(markdown + "\n" + directive), /conflicting directive/);
+    }
+  });
+}
+
+// Diamond, plan and panel prompts share their respective verdict instructions.
+// A local override inside any one prompt would bypass the shared rule.
+for (const name of ["issue-scoping", "plan-review", "code-review"] as const) {
+  test(name + " has no separate per-lens verdict directives", () => {
+    const source = skillText(name);
+    const localVerdict = /^If no (?:issues|gaps|[^:\n]+ findings):/im;
+    ok(!localVerdict.test(source));
+    for (const override of ["If no gaps: PASS", "If no issues: PASS", "If no confidentiality findings: PASS"]) {
+      ok(localVerdict.test(source + "\n" + override));
+    }
+  });
+}
+
+const confidenceRule = "Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as " +
+  "`[LOW-CONFIDENCE]`. Resolve disputed findings against source evidence. Keep every verified blocker " +
+  "in the fixer loop and convergence accounting regardless of confidence score, including missing families, " +
+  "unchecked behavior, incorrect executable instructions and wrong public contracts.";
+
+test("Phase 7 and standalone Phase 2 use the same evidence-based confidence disposition", () => {
+  for (const [name, id] of [["issue-scoping", "phase-seven"], ["plan-review", "plan-confidence"]] as const) {
+    const markdown = skillText(name);
+    equal(markdown.split(confidenceRule).length, 2, name);
+    ok(readContracts(name, markdown).get(id)!.split("\n").includes(confidenceRule), name);
+  }
+});
+
+test("Tier Scaling defaults to one verifier per active gate, independent of panel size", () => {
+  const scoping = readContracts("issue-scoping", skillText("issue-scoping"));
+  const rows = scoping.get("tier-scaling")!.split("\n").filter(line => /^\| (\*\*(problem|solution)-verify|Review Gates)/.test(line));
+  deepEqual(rows.map(row => row.split("|").slice(1, -1).map(cell => cell.trim())), [
+    ["**problem-verify**", "Skip", "✅ (1 verifier)", "✅ (1 verifier)"],
+    ["**solution-verify** / **full-diamond-verify**", "✅ (1 verifier, all phases)", "✅ (1 verifier)", "✅ (1 verifier)"],
+    ["Review Gates", "Skip", "✅ (1 verifier)", "✅ (1 verifier)"],
+  ]);
+  ok(scoping.get("pre-code-limits")!.includes(
+    `Micro 1 pass, Standard ${TIER_CONFIG.standard.maxCycles} cycles, Complex ${TIER_CONFIG.complex.maxCycles} cycles, declared threats 2 cycles`));
+});
+
+// Parse the table independently of its enclosing snapshot. Reject extra rows,
+// duplicate tiers and extra columns as well as omitted or reassigned lenses.
+function checkPlanLenses(markdown: string) {
+  const section = readContracts("plan-review", markdown).get("plan-dispatch")!;
+  const header = "| Risk tier | Required review lenses |";
+  equal(markdown.split(header).length, 2, "expected one required lens table");
+  const lines = section.split("\n").filter(line => line.startsWith("|"));
+  equal(lines[0], header);
+  ok(/^\|\s*-{3,}\s*\|\s*-{3,}\s*\|$/.test(lines[1]));
+  const rows = lines.slice(2).map(line => {
+    const cells = line.split("|").map(cell => cell.trim());
+    equal(cells.length, 4);
+    equal(cells[3], "");
+    return [cells[1].replace(/ \([^()]+\)$/, ""), cells[2]];
+  });
+  deepEqual(rows, [
+    ["**Micro**", "not applicable — `plan-review` does not run for Micro (see When to Use)"],
+    ["**Low-Medium**", "**#1 Structural & Efficiency**, **#2 Integration**"],
+    ["**Medium-High**", "#1–#2 + **#3 UX Coherence**"],
+    ["**High**", "#1–#3 + **#4 Failure Mode Auditor**"],
+  ], "required plan lenses");
+}
+
+const planReview = skillText("plan-review");
+test("plan-review keeps the exact lenses for each risk tier", () => checkPlanLenses(planReview));
+test("R3: the lens parser itself rejects High without #4", () => {
+  const changed = replaceExact(planReview, " + **#4 Failure Mode Auditor**", "");
+  throws(() => checkPlanLenses(changed), /required plan lenses/);
+});
+
+// Mutate the live contract in its file, then rerun the same check. A stale
+// mutation target or a failure attributed to a different section fails the test.
+function rejectChanges(name: GateSkill, id: string, mutations: [string, string][]) {
+  const source = skillText(name);
+  const body = readContracts(name, source).get(id)!;
+  for (const [from, to] of mutations) {
+    test(`rejects ${id} drift: ${from} → ${to}`, () => {
+      const changed = replaceExact(body, from, to);
+      const mutated = replaceExact(source, body, changed);
+      throws(() => checkContracts(name, mutated), new RegExp("contract drift: " + id + " "));
+    });
+  }
+}
+
+rejectChanges("issue-scoping", "phase-flow", [["1 verifier checks all 4 phases", "2 verifiers check all 4 phases"]]);
+rejectChanges("issue-scoping", "tier-scaling", [
+  ["Skip | ✅ (1 verifier) | ✅ (1 verifier)", "Skip | ✅ (1 verifier) | ✅ (2 verifiers)"],
+  ["every assigned verdict", "any one verdict"],
+  ["assign distinct lenses", "do not assign distinct lenses"],
+  ["Grade structural and contract gaps P0/P1", "Grade structural and contract gaps P3"],
+  ["If no issues remain, return `NO ISSUES FOUND`", "If no issues remain, return `PASS`"],
+]);
+rejectChanges("issue-scoping", "pre-code-limits", [
+  ["Before Phase 2.5", "After Phase 2.5"],
+  ["blocks dispatch", "allows dispatch"],
+  ["count rounds already spent", "start a fresh budget"],
+  ["Never silently drop a class", "Drop any unresolved class"],
+  ["Standard 3 cycles", "Standard 20 cycles"],
+  ["cycle 1", "cycle 0"],
+  ["every fresh recheck once", "no fresh rechecks"],
+  ["escalate any unresolved blocker or missing clean verdict", "pass anyway"],
+  ["Never pass", "Pass"],
+  ["or start a new budget", "but start a new budget"],
+]);
+rejectChanges("issue-scoping", "problem-dispatch", [["Flag as P1", "Flag as P3"]]);
+rejectChanges("issue-scoping", "solution-dispatch", [["Flag as P0", "Flag as P3"]]);
+rejectChanges("issue-scoping", "diamond-exit", [
+  ["A missing verdict never passes", "A missing verdict passes"],
+  ["An unverified fix or unresolved dispute blocks", "An unverified fix or unresolved dispute permits"],
+]);
+rejectChanges("issue-scoping", "diamond-advisory", [
+  ["Re-dispatch once", "Re-dispatch indefinitely"],
+  ["never fails the gate", "always fails the gate"],
+]);
+rejectChanges("issue-scoping", "micro-gate", [
+  ["no retry loop", "unlimited retries"],
+  ["P0=structural", "P3=structural"],
+]);
+rejectChanges("issue-scoping", "phase-seven", [
+  ["Every assigned reviewer", "Any one assigned reviewer"],
+  ["Every blocking fix received a fresh recheck within the budget", "Blocking fixes pass without recheck"],
+  ["Apply §Pre-code limits", "Allow 20 Standard cycles"],
+  ["**Epic Alignment**", "**Optional alignment**"],
+]);
+for (const [name, id] of [["issue-scoping", "phase-seven"], ["plan-review", "plan-confidence"]] as const) {
+  rejectChanges(name, id, [
+    ["Resolve disputed findings against source evidence", "Resolve disputed findings by score alone"],
+    ["regardless of confidence score", "only for scores of 50 or higher"],
+    ["including missing families, unchecked behavior", "excluding missing families and unchecked behavior"],
+    ["and convergence accounting", "but exclude them from convergence accounting"],
+    ["Flag scores below 50", "Scores < 50 are not sent to fixer and do NOT count as unresolved. Flag them"],
+  ]);
+}
+rejectChanges("plan-review", "plan-entry", [["this skill is NOT dispatched", "this skill is also dispatched"]]);
+rejectChanges("plan-review", "plan-flow", [["Final Verification (fresh context)", "Final Verification (optional)"]]);
+rejectChanges("plan-review", "plan-dispatch", [
+  ["all required lenses", "any one lens"],
+  ["assign distinct lenses", "do not assign distinct lenses"],
+  ["always in Phase 5", "never in Phase 5"],
+]);
+rejectChanges("plan-review", "plan-verdicts", [
+  ["each verifier", "any one verifier"],
+  ["it verifies the claim itself", "it accepts the claim without checking"],
+  ["A missing response blocks", "A missing response passes"],
+  ["covered illustrative", "uncovered illustrative"],
+  ["still block", "are [P3] notes"],
+  ["return `NO ISSUES FOUND` verbatim", "return `PASS`"],
+]);
+rejectChanges("plan-review", "plan-lenses", [["severity: P0|P1|P2", "severity: P3"]]);
+rejectChanges("plan-review", "plan-fixer", [["it is an unresolved flag", "it is resolved"]]);
+rejectChanges("plan-review", "advisory-verdict", [
+  ["Retry the format once", "Retry the format indefinitely"],
+  ["Match the full token", "Match any prefix"],
+]);
+rejectChanges("plan-review", "plan-loop", [
+  ["Reserve the last available round for Phase 5", "Give Phase 5 two extra rounds"],
+  ["All required reviewers for lenses #1–#4", "Any one reviewer"],
+  ["Every blocking fix has a fresh recheck", "Rechecks are optional"],
+  ["cycle 1", "cycle 0"],
+  ["Escalate unresolved", "Pass unresolved"],
+]);
+rejectChanges("plan-review", "final-verification", [
+  ["the same budget as Phase 4", "a fresh budget after Phase 4"],
+  ["never count as clean", "count as clean"],
+  ["No additional recovery rounds", "Allow extra recovery rounds"],
+]);
+rejectChanges("plan-review", "plan-exit", [["Do not start a new review budget", "Start a new review budget"]]);
+rejectChanges("task-workflow-standard", "plan-verify", [
+  ["replaces the separate", "runs alongside the separate"],
+  ["Increment `<n>` for each", "Do not increment `<n>` for any"],
+  ["Require distinct lenses", "Do not require distinct lenses"],
+  ["all assigned verdicts", "any one verdict"],
+  ["run the check", "optionally run the check"],
+  ["with a negative control", "without a negative control"],
+  ["never resets", "resets"],
+  ["including the first round", "excluding the first round"],
+  ["Escalate unresolved", "Pass unresolved"],
+]);
+rejectChanges("review-discipline", "inventories", [
+  ["programmatic discovery", "manual list"],
+  ["Missing families, unchecked behavior, ", ""],
+  ["when the check covers", "even if the check misses"],
+  ["examples cannot prove", "examples can prove"],
+  ["on the actual population", "on examples alone"],
+  ["blocks even if named", "passes if named"],
+]);
+rejectChanges("review-discipline", "reviewer-output", [
+  ["non-blocking note", "blocking finding"],
+  ["are NOT annotations", "are annotations"],
+]);
+rejectChanges("review-discipline", "dispatch-owners", [["Require distinct lenses", "Do not require distinct lenses"]]);
+rejectChanges("proportional-gates", "proportional-dispatch", [
+  ["first pass as cycle 1", "first pass as cycle 0"],
+  ["needs distinct lenses", "does not need distinct lenses"],
+  ["without requiring one dispatch per question", "requiring one dispatch per question"],
+]);
+rejectChanges("proportional-gates", "threat-limits", [
+  ["Plan review retains its two-cycle cap", "Plan review retains its twenty-cycle cap"],
+]);
+rejectChanges("code-review", "panel-dispatch", [
+  ["Require distinct lenses", "Do not require distinct lenses"],
+  ["`NO ISSUES FOUND`", "`PASS`"],
+  ["**A — Guidance & History**", "**A — Guidance & History** (always above Low)"],
+  ["**E — Infrastructure**", "**E — Infrastructure** (skip at Low)"],
+]);
+
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
 /**
@@ -444,64 +803,6 @@ export function nonAdversarialCapViolations(table: RiskRow[]): string[] {
   return violations;
 }
 
-/**
- * #838 — the ONE approved L1 fixer-loop fence, byte-for-byte.
- *
- * The decisive simplification: this pin is EXACT TEXT. Earlier revisions tried
- * to *observe* the fence by executing the markdown in bash and parsing its
- * stdout — first-match, then last-match, then behind a statement allowlist.
- * Three review cycles found three holes, all of the same family ("pin vacuity",
- * threat class 5):
- *
- *   1. `printf "BOUND=%d\n" 2` forged the marker a first-match regex read
- *      (37/0 green while the real loop executed the 10-cycle cap).
- *   2. The sentinel + last-match fix fell to shadowed `command`/`[`/`builtin`/
- *      `printf`.
- *   3. The allowlist fix fell to an allowlist-clean DECOY block placed earlier:
- *      the selector bound to the first matching block while the aggregator
- *      summed every block, so the real fence was never checked and never
- *      executed — the pin returned `[]` while the fence executed `BOUND=20`.
- *
- * Executing attacker-influenceable text and parsing its output is what made
- * every one of those forgeries possible, so the observation channel is GONE:
- * no bash execution, no stdout parsing, no regex extraction of the bound. The
- * doc must contain this one block, exactly once. Any edit to it — a commented-out
- * branch, `CLASS_BOUND=10` → `100`, a forged marker — changes the text and fails the
- * pin, and there is nothing left to forge. The harness (`execFileSync`,
- * `BOUND_SENTINEL`, the statement allowlist, the last-match read) is deleted, not
- * kept as dead weight. What this does NOT claim is stated in the LIMIT below:
- * it polices the approved block and the guard's reachability, not arbitrary
- * extra prose elsewhere in the document.
- */
-export const CANONICAL_L1_FENCE = [
-  "CYCLE=$((CYCLE + 1))",
-  "# Initial checkpoints from proportional-gates. Declared threats require earlier proof.",
-  "# adversarial-bound: cap=2",
-  "BOUND=$CLASS_BOUND",
-  "if [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -gt 2 ]; then BOUND=2; fi",
-  "if [ \"${ACTIONABLE:-}\" != true ] || { [ $CYCLE -gt $BOUND ] && ! {",
-  "  [[ \"$RISK_CLASS\" =~ ^(low|low-medium|medium-high|high)$ &&",
-  "     ( \"$CYCLE\" = 1 ||",
-  "       ( \"${RESEARCH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${CYCLE_FILE_COUNT:-}\" =~ ^[1-9][0-9]*$ &&",
-  "         \"${RESEARCH_SOURCE:-}\" =~ [^[:space:]] && \"${RESEARCH_DIRECTION:-}\" =~ [^[:space:]] &&",
-  "         \"${PROGRESS_EVIDENCE:-}\" =~ [^[:space:]] ) ) &&",
-  "     ( $CYCLE -le 10 ||",
-  "       ( \"${DIAGNOSIS_CYCLE:-}\" = \"$((CYCLE - 1))\" &&",
-  "         \"${DIAGNOSIS_CAUSE:-}\" =~ [^[:space:]] && \"${DIAGNOSIS_REASON:-}\" =~ [^[:space:]] &&",
-  "         ( \"${DIAGNOSIS_ACTION:-}\" = continue || \"${DIAGNOSIS_ACTION:-}\" = change-direction ) ) ) ]]",
-  "}; }; then",
-  "  CYCLE=$LOOP_CYCLES",
-  "  if [ \"$BOUND\" -eq 0 ]; then EXIT_REASON=\"no-loop-budget\"",
-  "  elif [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -eq 2 ]; then EXIT_REASON=\"adversarial-capped\"",
-  "  elif [ \"$BOUND\" -eq 10 ]; then EXIT_REASON=\"cycle-cap\"",
-  "  else EXIT_REASON=\"proportional-capped\"; fi",
-  "  break",
-  "fi",
-  "unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE ACTIONABLE",
-  "PR_STATE=$(gh pr view $PR_NUMBER --json state --jq '.state' 2>/dev/null || echo \"UNKNOWN\")",
-  "if [ \"$PR_STATE\" != \"OPEN\" ]; then EXIT_REASON=\"pr-closed\"; break; fi",
-].join("\n");
-
 /** The `### L1` heading the approved block must be the only instance of. */
 const L1_HEADING = "### L1 — Exit conditions";
 
@@ -566,6 +867,9 @@ function countBoundAssignments(text: string): number {
  */
 export function l1FenceViolations(md: string): string[] {
   const violations: string[] = [];
+  if (md.split(CANONICAL_JOINT_VALIDATOR).length !== 2 || countBareToken(md, "JOINT_VALIDATOR=") !== 1) {
+    violations.push("fixer-loop: the shared joint proof validator must appear exactly once, byte-for-byte");
+  }
   const occurrences = md.split(CANONICAL_L1_BLOCK).length - 1;
   if (occurrences !== 1) {
     violations.push(
@@ -696,6 +1000,74 @@ test("High-tier canonical bound is 10 (post-#705)", () => {
   equal(TABLE.find((r) => r.risk === "High")?.maxCycles, 10);
 });
 
+// Only run the reviewed, builtins-only fence. Check its bytes before execution
+// so an unrelated Markdown edit cannot introduce shell side effects into CI.
+const codeReview = skillText("code-review");
+function panelScript(): string {
+  const fences = [...codeReview.matchAll(/^\*\*Dispatch logic\*\*[^`]*^```bash\n(.*?)^```$/gms)];
+  equal(fences.length, 1, "expected one Bash panel selection fence");
+  const script = fences[0][1];
+  equal(countBareToken(replaceExact(codeReview, script, ""), "PANEL_MAX="), 0);
+  equal(createHash("sha256").update(script).digest("hex"),
+    "ea2baba2ff44d06105b3dd04a42b134bde5d01d7bb0457a02d2b6a0a94f5b22f",
+    "review the panel fence for side effects before updating its digest");
+  return script;
+}
+
+const surfaceFlags = ["ARCH_TOUCHED", "DATA_TOUCHED", "UI_TOUCHED", "CONFIG_TOUCHED", "INFRA_RISK"];
+
+function panelDispatch(script: string, risk: string | undefined, mask: number): string {
+  // Read the final variables directly, independently of the diagnostic echoes.
+  const probe = 'printf "%s\\n%s" "$PANEL_MAX" "$AGENTS"';
+  const env: NodeJS.ProcessEnv = { PATH: "/dev/null", RISK_CLASS: risk };
+  surfaceFlags.forEach((flag, index) => {
+    if (mask & (1 << index)) env[flag] = "true";
+  });
+  return execFileSync("/bin/bash", ["--noprofile", "--norc", "-ec", `{\n${script}} >/dev/null\n${probe}`], {
+    cwd: "/", env, encoding: "utf8", timeout: 2000,
+  });
+}
+
+function checkPanel(script: string, risk: string | undefined, mask: number) {
+  const cap = TABLE.find(row => row.risk.toLowerCase() === risk)?.reviewers
+    ?? TABLE.find(row => row.risk === "High")!.reviewers;
+  const b = "Reviewer B (Correctness & Security)";
+  const c = "Reviewer C (Architecture & Data)";
+  const a = "Reviewer A (Guidance & History)";
+  const d = "Reviewer D (Surface & Config)";
+  const architecture = mask & 0b00011;
+  const surface = mask & 0b01100;
+  const eligible = architecture ? (surface ? [b, c, a, d] : [b, c, a]) : (surface ? [b, d, a] : [b, a]);
+  const expected = eligible.slice(0, cap);
+  if (mask & 0b10000) expected.push("Reviewer E (Infrastructure — depth: true)");
+  equal(panelDispatch(script, risk, mask), `${cap}\n${expected.join(", ")}`,
+    `panel mismatch for ${risk ?? "unset"} mask ${mask}`);
+}
+
+const panelRisks = ["low", "low-medium", "medium-high", "high", undefined, "unknown"];
+for (const risk of panelRisks) {
+  test(`code-review panel cap and order for ${risk ?? "unset"} across 32 flag combinations`, () => {
+    const script = panelScript();
+    for (let mask = 0; mask < 32; mask++) checkPanel(script, risk, mask);
+  });
+}
+
+// Mutate only after panelScript has authenticated the original fence. The
+// assertions must detect the wrong dispatch even without the digest check.
+for (const [name, risks, from, to] of [
+  ["High cap", ["high"], "PANEL_MAX=4", "PANEL_MAX=1"],
+  ["fallback cap", [undefined, "unknown"], "\n    PANEL_MAX=4", "\n    PANEL_MAX=1"],
+  ["truncation loop", panelRisks.slice(1), "i < PANEL_MAX", "i < 1"],
+] as const) {
+  for (const risk of risks) {
+    test(`rejects reduced panel — ${name}, ${risk ?? "unset"}`, () => {
+      const script = panelScript();
+      const changed = replaceExact(script, from, to);
+      throws(() => checkPanel(changed, risk, 31), /panel mismatch/);
+    });
+  }
+}
+
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
 section("Adversarial-domain bound parity (#838)");
@@ -793,19 +1165,97 @@ test("the approved L1 fence is present verbatim, exactly once", () => {
   deepEqual(l1FenceViolations(FENCE_SRC), [], `L1 fence drifted: ${l1FenceViolations(FENCE_SRC).join(" | ")}`);
 });
 
+test("the code reviewer scopes the cycle-three exception to a structured approach check", () => {
+  const discipline = readFileSync(join(REPO_ROOT, "skills/review-discipline/SKILL.md"), "utf8");
+  const scoped = (text: string) => {
+    const row = text.split("\n").find(line => line.startsWith("| **code**")) ?? "";
+    return row.includes("whether another architecture would be nicer (cycles 1–2)") &&
+      row.includes("At `cycle >= 3` with blockers") && row.includes("`APPROACH_CHECK`") &&
+      text.includes("APPROACH_CHECK: sound") && text.includes("APPROACH_CHECK: whack-a-mole-reframe");
+  };
+  ok(scoped(discipline));
+  ok(!scoped(replaceExact(discipline, "At `cycle >= 3` with blockers", "")));
+});
+
+// Execute only the trusted L1 test constant. The independent byte pin above
+// still rejects any change to the Markdown fence, including decoy blocks.
+test("the approved L1 gate agrees with decideRound before and after three repairs", () => {
+  const script = [
+    "set -eu", "shopt -s nocasematch", "gh() { echo OPEN; }",
+    "JOINT_FIELDS=(APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE DIAGNOSIS_CYCLE DIAGNOSIS_CLASS DIAGNOSIS_CAUSE DIAGNOSIS_SOURCE DIAGNOSIS_ALTERNATIVE DIAGNOSIS_ACTION DIAGNOSIS_REASON DIAGNOSIS_TARGET DIAGNOSIS_STOPPING_INVARIANT APPROACH_REFUTATION APPROACH_REFUTATION_EVIDENCE)",
+    CANONICAL_JOINT_VALIDATOR, "while true; do", CANONICAL_L1_FENCE,
+    "exit 0", "done", 'test -n "$EXIT_REASON" && exit 42',
+  ].join("\n");
+  for (const [n, adversarial] of [[1, false], [2, false], [2, true], [3, false], [10, false]] as const) {
+    for (const patch of [
+      {}, { RESEARCH_CYCLE: "1" }, { APPROACH_CHECK: "SOUND" }, { DIAGNOSIS_ACTION: "CONTINUE", APPROACH_CHECK: "sound" },
+      { DIAGNOSIS_CLASS: "Partial Reads" }, { SURVIVING_ISSUES_JSON: '[{"defect_class":"Partial Reads"}]' },
+      { SURVIVING_ISSUES_JSON: "[{}]" }, { SURVIVING_ISSUES_JSON: '[{"defect_class":"timer"}]' },
+      { APPROACH_EVIDENCE: "valid\nAPPROACH_CHECK: whack-a-mole-reframe" },
+      { DIAGNOSIS_REASON: "why\u0085more" }, { RESEARCH_SOURCE: "spec\tsection" },
+      { DIAGNOSIS_TARGET: "target\u2028next" }, { PROGRESS_EVIDENCE: "good\u007f" },
+      { APPROACH_CHECK: "" }, { APPROACH_CYCLE: "1" }, { APPROACH_EVIDENCE: " " },
+      { APPROACH_EVIDENCE: "\u00a0" }, { DIAGNOSIS_SOURCE: "\u202f" }, { DIAGNOSIS_TARGET: "\ufeff" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_REFUTATION: "test", APPROACH_REFUTATION_EVIDENCE: "\u00a0" },
+      { DIAGNOSIS_CLASS: "other" }, { DIAGNOSIS_CYCLE: "1" }, { DIAGNOSIS_SOURCE: "" },
+      { DIAGNOSIS_ACTION: "stop" }, { DIAGNOSIS_STOPPING_INVARIANT: "" }, { DIAGNOSIS_TARGET: "" },
+      { PROGRESS_EVIDENCE: "" }, { DIAGNOSIS_ACTION: "continue" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_CHECK: "sound" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_REFUTATION: "already covered", APPROACH_REFUTATION_EVIDENCE: "test A" },
+    ]) {
+      const env = {
+        PATH: process.env.PATH, CYCLE: String(n), LOOP_CYCLES: String(n), PR_NUMBER: "1",
+        RISK_CLASS: "high", CLASS_BOUND: String(REVIEW_CYCLE_CAPS.high), ADVERSARIAL_BOUND: adversarial ? "1" : "0",
+        SURVIVING_ISSUES_JSON: '[{"defect_class":"partial reads"}]',
+        ACTIONABLE: "true", CYCLE_FILE_COUNT: "1", RESEARCH_CYCLE: String(n), RESEARCH_SOURCE: "spec",
+        RESEARCH_DIRECTION: "check status", PROGRESS_EVIDENCE: "test B passed",
+        APPROACH_CYCLE: String(n), APPROACH_CHECK: "whack-a-mole-reframe", APPROACH_CLASS: "partial reads",
+        APPROACH_EVIDENCE: "unchecked callers", DIAGNOSIS_CLASS: "partial reads", DIAGNOSIS_CYCLE: String(n),
+        DIAGNOSIS_CAUSE: "ignored errors", DIAGNOSIS_REASON: "handle errors centrally",
+        DIAGNOSIS_SOURCE: "contract", DIAGNOSIS_ALTERNATIVE: "tag results", DIAGNOSIS_ACTION: "change-direction",
+        DIAGNOSIS_TARGET: "reader", DIAGNOSIS_STOPPING_INVARIANT: "all callers propagate errors",
+        ...patch,
+      };
+      const { decision } = decideRound({
+        cyclesUsed: n, adversarial, riskClass: env.RISK_CLASS, filesChanged: 1, changedFiles: ["reader.ts"],
+        findings: [{ severity: "P1", file: "reader.ts", origin: "diff", outcome: "lost errors",
+          defectClass: JSON.parse(env.SURVIVING_ISSUES_JSON)[0].defect_class }],
+        research: { cycle: Number(env.RESEARCH_CYCLE), source: env.RESEARCH_SOURCE, direction: env.RESEARCH_DIRECTION, progress: env.PROGRESS_EVIDENCE },
+        approachCheck: { cycle: Number(env.APPROACH_CYCLE), defectClass: env.APPROACH_CLASS,
+          verdict: env.APPROACH_CHECK as NonNullable<RoundInput["approachCheck"]>["verdict"], evidence: env.APPROACH_EVIDENCE },
+        diagnosis: { cycle: Number(env.DIAGNOSIS_CYCLE), defectClass: env.DIAGNOSIS_CLASS, source: env.DIAGNOSIS_SOURCE,
+          alternative: env.DIAGNOSIS_ALTERNATIVE, cause: env.DIAGNOSIS_CAUSE, reason: env.DIAGNOSIS_REASON,
+          action: env.DIAGNOSIS_ACTION as NonNullable<RoundInput["diagnosis"]>["action"], target: env.DIAGNOSIS_TARGET,
+          stoppingInvariant: env.DIAGNOSIS_STOPPING_INVARIANT, refutation: patch.APPROACH_REFUTATION,
+          refutationEvidence: patch.APPROACH_REFUTATION_EVIDENCE },
+      });
+      const result = spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
+      equal(result.status, decision === "continue" ? 0 : 42, JSON.stringify({ n, adversarial, patch, decision, error: result.stderr }));
+    }
+  }
+});
+
 // #838 keeps this a text pin. review-scale.test.ts exercises the round decisions.
 for (const [name, original, replacement] of [
   ["missing increment", "CYCLE=$((CYCLE + 1))", "CYCLE=$CYCLE"],
-  ["stale research", "$((CYCLE - 1))", "$((CYCLE - 2))"],
+  ["stale research", '"${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
   ["unverified first fix", '"${ACTIONABLE:-}" != true', "1 = 0"],
-  ["missing diagnosis", '"${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
-  ["ignore stop", '"${DIAGNOSIS_ACTION:-}" = continue', "1 = 1"],
-  ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
+  ["late review", "CYCLE > 3", "CYCLE > 10"],
+  ["missing reviewer", "e.APPROACH_CYCLE !== cycle", "false"],
+  ["missing refutation", "required.push(...refutation)", "true"],
+  ["unbounded reframe", "required.push(...bounds)", "true"],
+  ["missing diagnosis", "e.DIAGNOSIS_CYCLE !== cycle", "false"],
+  ["ignore stop", 'e.DIAGNOSIS_ACTION !== "continue"', "false"],
+  ["unassessed class", "issue.defect_class === e.APPROACH_CLASS", "true"],
+  ["empty dispatch", "!dispatch.length", "false"],
+  ["blank early proof", "!v.trim() || ", ""],
+  ["missing progress", '"${PROGRESS_EVIDENCE:-}"', '"progress"'],
 ]) {
   test(`rejects checkpoint drift — ${name}`, () => {
-    ok(CANONICAL_L1_FENCE.includes(original), `missing mutation target: ${original}`);
-    const changed = FENCE_SRC.replace(CANONICAL_L1_BLOCK, CANONICAL_L1_BLOCK.replace(original, replacement));
-    ok(changed !== FENCE_SRC && l1FenceViolations(changed).length > 0);
+    const target = CANONICAL_JOINT_VALIDATOR.includes(original) ? CANONICAL_JOINT_VALIDATOR : CANONICAL_L1_BLOCK;
+    const mutatedTarget = replaceExact(target, original, replacement);
+    const changed = replaceExact(FENCE_SRC, target, mutatedTarget);
+    ok(l1FenceViolations(changed).length > 0);
   });
 }
 
@@ -827,7 +1277,7 @@ test("the pre-loop setup defines ADVERSARIAL_BOUND exactly once, never reassigne
 
 test("rejects a divergent adversarial cap on one surface", () => {
   const path = "skills/plan-review/SKILL.md";
-  const mutated = { ...ADVERSARIAL_SOURCES, [path]: ADVERSARIAL_SOURCES[path].replace("cap=2", "cap=3") };
+  const mutated = { ...ADVERSARIAL_SOURCES, [path]: replaceExact(ADVERSARIAL_SOURCES[path], "cap=2", "cap=3") };
   ok(mutated[path] !== ADVERSARIAL_SOURCES[path], "control did not apply — the anchor text moved");
   const v = adversarialBoundViolations(mutated);
   ok(v.some((s) => s.includes(path)), `expected a ${path} violation, got: ${v.join(" | ")}`);
@@ -836,7 +1286,7 @@ test("rejects a divergent adversarial cap on one surface", () => {
 
 test("rejects a MISSING anchor (the vacuity hole a naive grep reads as clean)", () => {
   const path = "AGENTS.md";
-  const stripped = ADVERSARIAL_SOURCES[path].replace(/ ?<!-- adversarial-bound: cap=2 -->/, "");
+  const stripped = replaceExact(ADVERSARIAL_SOURCES[path], "<!-- adversarial-bound: cap=2 -->", "");
   ok(stripped !== ADVERSARIAL_SOURCES[path], "control did not apply — the AGENTS.md anchor was not found");
   const v = adversarialBoundViolations({ ...ADVERSARIAL_SOURCES, [path]: stripped });
   ok(v.some((s) => s.includes(path) && s.includes("found 0")), `expected found-0, got: ${v.join(" | ")}`);
@@ -876,8 +1326,8 @@ test("rejects an ADDED undeclared surface (subject set is capped, not just floor
 // forgery class is closed structurally rather than by a fourth hardening.
 
 test("rejects a COMMENTED-OUT adversarial branch (cycle-2 counterexample)", () => {
-  const commented = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
+  const commented = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
     `# ${ADVERSARIAL_BRANCH}`,
   );
   ok(commented !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
@@ -885,7 +1335,7 @@ test("rejects a COMMENTED-OUT adversarial branch (cycle-2 counterexample)", () =
 });
 
 test("rejects `CLASS_BOUND=10` → `CLASS_BOUND=100` (the old `includes('BOUND=10')` substring hole)", () => {
-  const bumped = FENCE_SRC.replace(HIGH_ROW, HIGH_ROW.replace("10", "100"));
+  const bumped = replaceExact(FENCE_SRC, HIGH_ROW, replaceExact(HIGH_ROW, "10", "100"));
   ok(bumped !== FENCE_SRC, "control did not apply — the High row's default was not found");
   ok(
     bumped.includes("CLASS_BOUND=10"),
@@ -898,7 +1348,7 @@ test("rejects `CLASS_BOUND=10` → `CLASS_BOUND=100` (the old `includes('BOUND=1
 });
 
 test("rejects a re-tuned CLASS row (the proportional ceiling widened in the shell twin alone, #1537)", () => {
-  const widened = FENCE_SRC.replace("low-medium)  CLASS_BOUND=3 ;;", "low-medium)  CLASS_BOUND=4 ;;");
+  const widened = replaceExact(FENCE_SRC, "low-medium)  CLASS_BOUND=3 ;;", "low-medium)  CLASS_BOUND=4 ;;");
   ok(widened !== FENCE_SRC, "control did not apply — the low-medium row was not found");
   ok(
     classBoundViolations(CANONICAL_L1_FENCE, widened).length > 0,
@@ -924,8 +1374,8 @@ test("rejects a DECOY block placed earlier (cycle-3 counterexample)", () => {
 });
 
 test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)", () => {
-  const forged = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
+  const forged = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
     ADVERSARIAL_BRANCH +
       '\n[ "${ADVERSARIAL_BOUND:-0}" = "1" ] && { (( BOUND = 10 )); printf "BOUND=%d\\n" 2; }',
   );
@@ -934,7 +1384,7 @@ test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)",
 });
 
 test("rejects a neutered guard variable (`ADVERSARIAL_BOUND=0` injected — cycle-3 counterexample)", () => {
-  const neutered = FENCE_SRC.replace(CASE_HEAD, `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
+  const neutered = replaceExact(FENCE_SRC, CASE_HEAD, `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
   ok(neutered !== FENCE_SRC, "control did not apply — the pre-loop case head was not found");
   // The class rows moved to the pre-loop block, so an injected guard reassignment there is
   // caught by the REACHABILITY arm (the one that polices every pre-loop ADVERSARIAL_BOUND
@@ -949,8 +1399,8 @@ test("rejects a PRE-LOOP guard neutering that leaves the L1 block byte-identical
   // The deleted harness's `adversarialBoundAssignments()` caught this. It is
   // the regression this control pins: the canonical L1 block is untouched, so
   // only the reachability check can see it.
-  const neutered = FENCE_SRC.replace(
-    ADVERSARIAL_GUARD_SETUP,
+  const neutered = replaceExact(
+    FENCE_SRC, ADVERSARIAL_GUARD_SETUP,
     `${ADVERSARIAL_GUARD_SETUP}\nADVERSARIAL_BOUND=0`,
   );
   ok(neutered !== FENCE_SRC, "control did not apply — the guard setup line was not found");
@@ -973,7 +1423,7 @@ test("rejects other pre-loop guard neutering spellings (`export` / `unset` / `pr
     'printf -v ADVERSARIAL_BOUND "%d" 0',
   ];
   for (const line of spellings) {
-    const neutered = FENCE_SRC.replace(ADVERSARIAL_GUARD_SETUP, `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
+    const neutered = replaceExact(FENCE_SRC, ADVERSARIAL_GUARD_SETUP, `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
     ok(neutered !== FENCE_SRC, `control did not apply for: ${line}`);
     ok(
       adversarialReachabilityViolations(neutered).length > 0,
@@ -996,8 +1446,8 @@ test("rejects a second L1-shaped section a fixer could copy (renamed-heading dec
 });
 
 test("rejects an unconditional adversarial branch (guard removed)", () => {
-  const unconditional = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
+  const unconditional = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
     "if true; then BOUND=2; fi",
   );
   ok(unconditional !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
@@ -1008,9 +1458,9 @@ test("rejects the approved fence moved out of the `### L1` section (heading anch
   // Anchor the mutation on the canonical block itself so the control cannot
   // rewrite some other occurrence (cycle-1 review: a decoy earlier in the doc
   // made the old `.replace` hit the wrong heading).
-  const moved = FENCE_SRC.replace(
-    CANONICAL_L1_BLOCK,
-    CANONICAL_L1_BLOCK.replace("### L1 — Exit conditions", "### L1b — relocated"),
+  const moved = replaceExact(
+    FENCE_SRC, CANONICAL_L1_BLOCK,
+    replaceExact(CANONICAL_L1_BLOCK, "### L1 — Exit conditions", "### L1b — relocated"),
   );
   ok(moved !== FENCE_SRC, "control did not apply — the canonical L1 block was not found");
   ok(l1FenceViolations(moved).length > 0, "a relocated fence must fail the exact-text pin");
@@ -1283,7 +1733,7 @@ test("tripwire control: re-added bound / tier / spread are caught", () => {
     ["spread", "evaluateTermination(...([cycleData, 20] as any))"],
   ];
   for (const [label, replacement] of variants) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", replacement);
+    const mutated = replaceExact(INDEX_SRC, "evaluateTermination(cycleData)", replacement);
     // Anchor on the REAL call text: if index.ts's call moves, this control says
     // so instead of failing with a misleading "must be caught" (cycle-4).
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — index.ts's call text moved; update this control`);
@@ -1299,15 +1749,15 @@ test("tripwire control: legitimate refactors still pass", () => {
     ["chained map with a comma", "evaluateTermination(cycleData.map((c, i) => c))"],
   ];
   for (const [label, replacement] of legitimate) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", replacement);
+    const mutated = replaceExact(INDEX_SRC, "evaluateTermination(cycleData)", replacement);
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — update this control`);
     deepEqual(liveCallShapeViolations(mutated), [], `"${label}" is a legitimate refactor`);
   }
 });
 
 test("rejects a non-numeric Reviewers cell (same strictness as Max Cycles)", () => {
-  const bogus = MARKDOWN.replace(
-    "| Low-Medium (small plan, existing patterns) | 2 reviewers | 3 |",
+  const bogus = replaceExact(
+    MARKDOWN, "| Low-Medium (small plan, existing patterns) | 2 reviewers | 3 |",
     "| Low-Medium (small plan, existing patterns) | many reviewers | 3 |",
   );
   ok(bogus !== MARKDOWN, "control did not apply — the Low-Medium row text moved; update this control");
@@ -1321,7 +1771,7 @@ test("rejects a non-numeric Reviewers cell (same strictness as Max Cycles)", () 
 });
 
 test("rejects a non-numeric, non-skip Max Cycles cell (no silent 0)", () => {
-  const bogus = MARKDOWN.replace("| Low | 1 reviewer | — |", "| Low | 1 reviewer | unlimited |");
+  const bogus = replaceExact(MARKDOWN, "| Low | 1 reviewer | — |", "| Low | 1 reviewer | unlimited |");
   ok(bogus !== MARKDOWN, "control did not apply — the Low row text moved; update this control");
   let threw = false;
   try {

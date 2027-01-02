@@ -352,6 +352,46 @@ check_fleet_srcs_farmed() {
   done
 }
 
+# #5135 — red-triage.py's delivery is NESTED in fleet_srcs, not FLAT in mcp_harness_srcs: it resolves
+# its only sibling as `Path(__file__).with_name("spend-governor.sh")`, and that sibling resolves
+# `../lib/box.sh` (farmed by lib_srcs). A flat copy in `$DEST/scripts/` would look for its governor at
+# `$DEST/scripts/spend-governor.sh`, and a flat governor would look for `$DEST/lib/box.sh` — a
+# directory nothing writes. Pin the decision AND the deployed sibling chain, so neither a missing
+# entry nor a move to the flat array reads as delivered.
+check_red_triage_farmed() {
+  local label="$1"
+  local before="$FAILURES"
+  local src="$ROOT/scripts/orchestrator-harness/red-triage.py"
+  local dest="$DEST/scripts/orchestrator-harness/red-triage.py"
+  local gov_src="$ROOT/scripts/orchestrator-harness/spend-governor.sh"
+  local gov_dest="$DEST/scripts/orchestrator-harness/spend-governor.sh"
+  local box_src="$ROOT/scripts/lib/box.sh"
+  local box_dest="$DEST/scripts/lib/box.sh"
+  farm_declares fleet_srcs "orchestrator-harness/red-triage.py" "$ROOT" \
+    || fail "$label: fleet_srcs no longer declares orchestrator-harness/red-triage.py (NESTED) — the sibling-preserving delivery entry is gone (#5135)"
+  if farm_declares mcp_harness_srcs "red-triage.py" "$ROOT"; then
+    fail "$label: red-triage.py is declared in mcp_harness_srcs — that farms FLAT into \$DEST/scripts/ and breaks Path(__file__).with_name('spend-governor.sh'); one delivery decision only (#5135)"
+  fi
+  if _harness_not_farmed_pinned "red-triage.py"; then
+    fail "$label: red-triage.py is in HARNESS_DIR_NOT_FARMED — it IS delivered NESTED by fleet_srcs, so the pin contradicts the farm (#5135)"
+  fi
+  [ -f "$src" ] || { fail "$label: scripts/orchestrator-harness/red-triage.py no longer exists — the farm declaration is STALE (#5135)"; return; }
+  [ -f "$dest" ] || { fail "$label: red-triage.py not farmed at \$DEST/scripts/orchestrator-harness/ (NESTED) — a farm-only box gets NO SUCH FILE (#5135)"; return; }
+  diff -q "$src" "$dest" >/dev/null 2>&1 \
+    || fail "$label: farmed orchestrator-harness/red-triage.py differs from its repo copy (stale copy!)"
+  grep -Fq 'Path(__file__).with_name("spend-governor.sh")' "$dest" \
+    || fail "$label: deployed red-triage.py no longer resolves its spend-governor.sh sibling via Path(__file__).with_name — the nested placement contract changed (#5135)"
+  [ -f "$gov_dest" ] || { fail "$label: red-triage.py sibling spend-governor.sh missing at \$DEST/scripts/orchestrator-harness/ — Path(__file__).with_name('spend-governor.sh') would find nothing on a farmed triage launch (#5135)"; return; }
+  diff -q "$gov_src" "$gov_dest" >/dev/null 2>&1 \
+    || fail "$label: farmed orchestrator-harness/spend-governor.sh differs from its repo copy (stale copy!)"
+  [ -f "$box_dest" ] || { fail "$label: spend-governor.sh dependency lib/box.sh missing at \$DEST/scripts/lib/box.sh — its ../lib/box.sh sibling is broken on a farm-only box (#5135)"; return; }
+  diff -q "$box_src" "$box_dest" >/dev/null 2>&1 \
+    || fail "$label: farmed lib/box.sh differs from its repo copy (stale copy!)"
+  if [ "$FAILURES" -eq "$before" ]; then
+    echo "ok: $label red-triage.py is farm-delivered NESTED with spend-governor.sh beside it and lib/box.sh at ../lib (#5135)"
+  fi
+}
+
 # ---------------------------------------------------------------------------------------------
 # #1552 + #1899 — PRODUCER COMPLETENESS, and its population is DERIVED, never hand-listed.
 #
@@ -3200,6 +3240,7 @@ check_fix_markers "$DEST/extensions" "run1"
 check_record_review_farmed "run1"
 check_ci_runner_gate_farmed "run1"
 check_fleet_srcs_farmed "run1"
+check_red_triage_farmed "run1"
 check_producer_farm_declared "run1" "$LANE_PRODUCERS_DERIVED"
 # ⛔ THE THREE INVOCATIONS ABOVE ARE THE GATE. Every probe in this block calls these functions directly
 # (inside `producer_probe*`, i.e. a command substitution, which cannot set a variable in this shell), so
@@ -3438,6 +3479,7 @@ check_fleet_tools_farmed "run2"
 # freshly-populated $DEST). The representative-entry sentinel on lane-guard.py below is a SECOND,
 # independent assertion that the mutation is really gone.
 check_fleet_srcs_farmed "run2"
+check_red_triage_farmed "run2"
 if [ ! -f "$DEST/scripts/lane-guard.py" ]; then
   : # already reported by check_fleet_srcs_farmed "run2" (a missing file is not "refreshed")
 elif grep -q "stale farm mutation" "$DEST/scripts/lane-guard.py"; then
