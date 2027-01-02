@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18151.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15849-cypher-inventory-census-prose"
+    },
+    {
+      "kind": "sha",
+      "value": "19678718bd71e97f21a54503e71df50caf9c1941"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18151"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 884,
+  "ended_at": 1798888326,
+  "exit_code": 0,
+  "heartbeat_at": 1798888326,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-18151-1798887442-p2895261-4cb44997",
+  "lease_until": 1798924926,
+  "pid": 2895261,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798887442,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18151",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18151"
+}
