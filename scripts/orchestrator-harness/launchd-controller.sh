@@ -119,6 +119,22 @@ S="${CONTROLLER_SESSION:-orch-controller}"
 
 _lc_err() { printf 'launchd-controller: %s\n' "$*" >&2; }
 
+# Re-exec with a distinct argument while waiting. Launchd keeps the same PID,
+# and harness-up can see the phase without relying on a log or a status file.
+if [ "${1:-}" = "--wait-for-singleton" ]; then
+  source "$(dirname "${BASH_SOURCE[0]}")/controller-state.sh" || exit 75
+  lock="${ORC_STATE_DIR:-$O}/.orch.lock"
+  while kill -0 "$LOOP_HOLDER_PID" 2>/dev/null &&
+        [ "$(orc_lock_pid "$lock")" = "$LOOP_HOLDER_PID" ] &&
+        [ "$(orc_mtime "$lock")" = "$LOOP_LOCK_EPOCH" ]; do
+    age_rc=0
+    orc_began_after "$LOOP_HOLDER_PID" "$LOOP_LOCK_EPOCH" || age_rc=$?
+    [ "$age_rc" = 1 ] || break
+    sleep 5
+  done
+  exit 75
+fi
+
 # A session name that matches a lane prefix would be counted and reaped as a LANE by orch-loop.sh.
 case "$S" in
   lane-*|fix-*|merge-*)
@@ -207,6 +223,22 @@ _lc_refusal_exit() {
   _rc="$(printf '%s\n' "$_tail" | sed -n 's/.*\[singleton\] rc=\([0-9][0-9]*\).*/\1/p' | head -1)"
   _lc_err "'$S' controller REFUSED to start: this state dir already has a controller, or has a lock record that cannot be judged ([singleton] in $_LC_LOG names the holder and the reason) — propagating the loop's own refusal code so launchd and harness-up report a REFUSAL, not a crash"
   if [ "${_rc:-}" = "2" ]; then exit 74; fi
+  # KeepAlive would immediately create another pane while the same holder is alive.
+  # Watch the lock read-only and let launchd restart us once it can make progress.
+  local lock="$_LC_STATE/.orch.lock" state_lib pid epoch age_rc=0
+  state_lib="$(dirname "${BASH_SOURCE[0]}")/controller-state.sh"
+  if [ -r "$state_lib" ]; then
+    source "$state_lib"
+    pid="$(orc_lock_pid "$lock")"
+    epoch="$(orc_mtime "$lock")"
+    if [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
+      orc_began_after "$pid" "$epoch" || age_rc=$?
+      if [ "$age_rc" = 1 ]; then
+        LOOP_HOLDER_PID="$pid" LOOP_LOCK_EPOCH="$epoch" \
+          exec /bin/bash "${BASH_SOURCE[0]}" --wait-for-singleton
+      fi
+    fi
+  fi
   exit 75
 }
 

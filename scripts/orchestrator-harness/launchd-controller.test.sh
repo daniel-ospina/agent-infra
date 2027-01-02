@@ -403,6 +403,59 @@ if grep -q 'REFUSED to start' "$I_ERR"; then
 else
   bad "case I: no refusal line on stderr — the operator gets a crash framing"
 fi
+# A real holder keeps the supervisor alive after the refusing pane disappears.
+sleep 30 &
+holder_pid=$!
+printf '%s\n' "$holder_pid" > "$REFUSAL_O/.orch.lock"
+O="$REFUSAL_O" CONTROLLER_RESTART_FLOOR=0 bash "$TARGET" >"$TMP/held.out" 2>"$TMP/held.err" &
+held_pid=$!
+for ((attempt=0; attempt<150; attempt++)); do
+  grep -q 'REFUSED to start' "$TMP/held.err" && break
+  sleep 0.1
+done
+sleep 1
+if grep -q 'REFUSED to start' "$TMP/held.err" && kill -0 "$held_pid" 2>/dev/null; then
+  ok "case I held: the wrapper stays resident after the pane refuses"
+else
+  bad "case I held: the wrapper did not stay resident after the pane refused"
+fi
+launchd_row() (
+  local reported_pid="$1" up="$HERE/../harness-up"
+  O="$REFUSAL_O"
+  PLATFORM=mac
+  HARNESS_UP_OS=Darwin
+  source <(sed -n '/^# >>> helpers$/,/^# <<< helpers$/p' "$up")
+  source <(sed -n '/^hu_row_launchd() {$/,/^}$/p' "$up")
+  hu_row() { printf '%s\n' "$4"; }
+  launchctl() { printf 'state = running\npid = %s\n' "$reported_pid"; }
+  hu_bounded() { shift; "$@"; }
+  hu_row_launchd
+)
+for ((attempt=0; attempt<30; attempt++)); do
+  held_row="$(launchd_row "$held_pid")"; row_rc=$?
+  [ "$row_rc" = 1 ] && break
+  sleep 0.1
+done
+if kill -0 "$holder_pid" 2>/dev/null && [ "$row_rc" = 1 ] &&
+   [[ "$held_row" == REFUSED-SINGLETON*"waiting"* ]]; then
+  ok "case I held: the launchd row reports refusal while the holder is alive"
+else
+  bad "case I held: expected a non-green waiting row, got rc=$row_rc: $held_row"
+fi
+other_row="$(launchd_row "$holder_pid")"; row_rc=$?
+if [ "$row_rc" = 0 ] && [[ "$other_row" == OK* ]]; then
+  ok "case I held: another launchd PID does not inherit the refusal"
+else
+  bad "case I held: expected OK for a different PID, got rc=$row_rc: $other_row"
+fi
+kill "$holder_pid" 2>/dev/null || true
+wait "$holder_pid" 2>/dev/null || true
+wait "$held_pid"; held_rc=$?
+if [ "$held_rc" = 75 ] && [ "$(cat "$REFUSAL_O/.orch.lock")" = "$holder_pid" ]; then
+  ok "case I held: the wrapper exits 75 when the holder dies and leaves the lock for normal reclaim"
+else
+  bad "case I held: expected exit 75 and the original lock"
+fi
 # ⛔ NON-VACUITY CONTROL: the same path must still report a genuine early death as 69. Without this,
 # a wrapper that answered 75 for everything would pass the two checks above.
 DEAD_O="$TMP/o-dead"; mkdir -p "$DEAD_O/logs"
