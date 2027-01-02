@@ -39,7 +39,7 @@
   <string>__O__</string>
 
   <!-- RunAtLoad: start on login. KeepAlive: relaunch if the controller exits.
-       The loop is idempotent — .orch.lock makes a second instance exit immediately. -->
+       After a singleton refusal the wrapper waits while the live holder owns .orch.lock. -->
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>

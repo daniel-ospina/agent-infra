@@ -637,6 +637,7 @@ case "$*" in
 esac
 SH
 # launchctl print: rc 0 + `state = running`; LOADED_NO_PID drops the pid line; ABSENT fails.
+export LAUNCHD_FIXTURE_PID=$$
 cat > "$TMP/darwinbin/launchctl" <<'SH'
 #!/bin/sh
 case "${LAUNCHD_MODE:-running}" in
@@ -670,7 +671,7 @@ case "${LAUNCHD_MODE:-running}" in
   refused-unjudged) printf '\tstate = spawn scheduled\n\tlast exit code = 74\n\truns = 4\n'; exit 0 ;;
   # Loaded with no process AND no exit data at all: the row may not invent one.
   no-data) printf '\tstate = spawn scheduled\n'; exit 0 ;;
-  *) printf '\tstate = running\n\tpid = 4242\n'; exit 0 ;;
+  *) printf '\tstate = running\n\tpid = %s\n' "$LAUNCHD_FIXTURE_PID"; exit 0 ;;
 esac
 SH
 chmod +x "$TMP/darwinbin"/*
