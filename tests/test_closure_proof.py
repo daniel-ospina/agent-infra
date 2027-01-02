@@ -174,6 +174,7 @@ def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False,
     import io
     import json
     import sys
+    from copy import deepcopy
 
     comments = [*COMMENTS, approval] if approval else COMMENTS
     rows = compliant_rows(comments)
@@ -202,6 +203,11 @@ def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False,
         value = payload[role][field]
         if value is None:
             raise SystemExit(4)
+        if field == "walk" and not args.get("include_content"):
+            value = deepcopy(value)
+            for nodes in value["connected"].values():
+                for node in nodes:
+                    node.pop("content", None)
         return json.dumps(value)
 
     monkeypatch.setitem(client.__globals__, "tool", graph_tool)
