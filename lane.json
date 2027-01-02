@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18104.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/18070-harness-guards-and-aliases"
+    },
+    {
+      "kind": "sha",
+      "value": "88391cbd3c885f1c960005c8555928c296b5c046"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18104"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2260,
+  "ended_at": 1798872006,
+  "exit_code": 143,
+  "heartbeat_at": 1798872006,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-18104-1798869746-p1477093-46ebfb9e",
+  "lease_until": 1798908606,
+  "pid": 1477093,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798869746,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-18104",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18104"
+}
