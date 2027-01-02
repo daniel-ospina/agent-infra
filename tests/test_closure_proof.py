@@ -133,17 +133,17 @@ def test_recorded_table_cannot_be_replaced_same_head(monkeypatch, tmp_path):
         recorded_table(record, "owner/repo", 17500, HEAD)
 
 
-@pytest.mark.parametrize(("kind", "artifact_path", "list_path", "error", "pages", "missing"), [
-    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", [[]], True),
-    ("review", "pulls/17500/reviews/99", "pulls/17500/reviews", "gh: Not Found (HTTP 404)", [[{"id": 12}]], True),
-    ("review-comment", "pulls/comments/99", "pulls/17500/comments", "gh: Not Found (HTTP 404)", [[]], True),
-    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", [[], [{"id": 99}]], False),
-    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", None, False),
-    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Forbidden (HTTP 403)", None, False),
-    ("comment", "issues/comments/99", "issues/17500/comments", "dial tcp: i/o timeout", None, False),
+@pytest.mark.parametrize(("kind", "artifact_path", "list_path", "error", "pages", "expected_stderr"), [
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", [[]], None),
+    ("review", "pulls/17500/reviews/99", "pulls/17500/reviews", "gh: Not Found (HTTP 404)", [[{"id": 12}]], None),
+    ("review-comment", "pulls/comments/99", "pulls/17500/comments", "gh: Not Found (HTTP 404)", [[]], None),
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", [[], [{"id": 99}]], "gh: Not Found (HTTP 404)"),
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", None, "gh: Forbidden (HTTP 403)"),
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Forbidden (HTTP 403)", None, "gh: Forbidden (HTTP 403)"),
+    ("comment", "issues/comments/99", "issues/17500/comments", "dial tcp: i/o timeout", None, "dial tcp: i/o timeout"),
 ])
 def test_missing_recorded_artifact_requires_fresh_review(
-    monkeypatch, tmp_path, kind, artifact_path, list_path, error, pages, missing
+    monkeypatch, tmp_path, kind, artifact_path, list_path, error, pages, expected_stderr
 ):
     import json
 
@@ -154,19 +154,27 @@ def test_missing_recorded_artifact_requires_fresh_review(
     }))
     subprocess = PROOF["subprocess"]
 
+    artifact_call = ["gh", "api", f"repos/owner/repo/{artifact_path}"]
+    list_call = ["gh", "api", "--paginate", "--slurp", f"repos/owner/repo/{list_path}?per_page=100"]
+    calls = []
+
     def github(command, **kwargs):
-        if command == ["gh", "api", f"repos/owner/repo/{artifact_path}"]:
+        calls.append(command)
+        if command == artifact_call:
             raise subprocess.CalledProcessError(1, command, stderr=error)
-        assert command == ["gh", "api", "--paginate", "--slurp", f"repos/owner/repo/{list_path}?per_page=100"]
-        assert error.endswith("(HTTP 404)")
         if pages is None:
             raise subprocess.CalledProcessError(1, command, stderr="gh: Forbidden (HTTP 403)")
         return json.dumps(pages)
 
     monkeypatch.setattr(subprocess, "check_output", github)
-    expected = PROOF["ReviewRequired"] if missing else subprocess.CalledProcessError
-    with pytest.raises(expected):
+    expected = PROOF["ReviewRequired"] if expected_stderr is None else subprocess.CalledProcessError
+    with pytest.raises(expected) as caught:
         PROOF["recorded_table"](record, "owner/repo", 17500, HEAD)
+    expected_calls = [artifact_call, list_call] if error.endswith("(HTTP 404)") else [artifact_call]
+    assert calls == expected_calls
+    if expected_stderr is not None:
+        assert caught.value.stderr == expected_stderr
+        assert caught.value.cmd == (list_call if expected_stderr != error else artifact_call)
 
 
 @pytest.mark.parametrize("landing", [False, True])
