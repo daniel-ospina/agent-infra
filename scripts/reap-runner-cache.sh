@@ -668,11 +668,16 @@ match_install() {
     done
 }
 
-verified_grep() {
+verified_comm() {
     local comm
     comm="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -p "$1" -o comm= 2>/dev/null)" || return 1
-    case "$comm" in grep|*/grep) return 0 ;; *) return 1 ;; esac
+    comm="${comm#"${comm%%[![:space:]]*}"}"
+    comm="${comm%"${comm##*[![:space:]]}"}"
+    case "$comm" in *$'\n'*) return 1 ;; "$2"|*/"$2") return 0 ;; *) return 1 ;; esac
 }
+
+verified_grep() { verified_comm "$1" grep; }
+verified_dotnet() { verified_comm "$1" dotnet; }
 
 # Map into a private stream. A short read, an invalid row or a missing trailer
 # must fail the pipeline before the caller replaces its last good observation.
@@ -697,15 +702,17 @@ census_map() {
                 exists1=0
                 if [[ "$root1" = /* ]] && { [ -e "$root1" ] || [ -L "$root1" ]; }; then exists1=1; fi
                 # A literal executable path can start with "dotnet " and point
-                # at another slot. Only discard it if it has no physical witness.
+                # at another slot. An inaccessible path cannot prove a host.
                 if [ "$m1" != "?" ] && [ "$m2" != "$m1" ]; then
                     match="?"
                 elif [ "$m1" = "?" ] && [ "$exists1" = 1 ]; then
                     match="?"
                 elif [ "$m1" != "?" ]; then
                     match="$m1"
-                else
+                elif verified_dotnet "$pid"; then
                     match="$m2"
+                else
+                    match="?"
                 fi
                 printf '%s %s\n' "$kind" "$match" || return 1
                 continue ;;
@@ -785,19 +792,26 @@ census_read() {
                 sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", raw)
                 primary = parse_primary(raw, p1)
                 alternate = 0
-                if ($2 ~ /(^|\/)dotnet$/) {
+                host = ($2 ~ /(^|\/)dotnet$/)
+                if (host) {
                     alt = raw
                     sub(/^[^[:space:]]+[[:space:]]+(exec[[:space:]]+)?/, "", alt)
-                    alternate = parse_primary(alt, p2)
+                    if (alt ~ /(^|\/|\[)Runner\.(Worker|Listener)\.dll\]?([[:space:]]|$)/)
+                        alternate = parse_primary(alt, p2)
                 }
-                if (primary && alternate) {
-                    kind = (p1["kind"] == "worker" || p2["kind"] == "worker") ? "worker" : "listener"
+                if (alternate) {
+                    # Even a bare DLL with no raw match needs a verified host.
+                    kind = (primary && p1["kind"] == "worker") ? "worker" : p2["kind"]
                     print "dual " $1 " " kind
-                    print "dual-raw " p1["root"]
+                    print "dual-raw " (primary ? p1["root"] : "?")
                     print "dual-alt " p2["root"]
-                } else if (primary) print p1["kind"] " " $1 " " p1["root"]
-                else if (alternate) print p2["kind"] " " $1 " " p2["root"]
-                else {
+                } else if (primary) {
+                    # A native runner after a dotnet prefix is ambiguous even
+                    # when the literal spaced alias still resolves.
+                    if ((p1["root"] == "?" || host) && raw ~ /[[:space:]]/)
+                        print "token " p1["kind"] " " $1
+                    else print p1["kind"] " " $1 " " p1["root"]
+                } else {
                     if (runner_worker_token(raw)) kind = "worker"
                     else if (runner_listener_token(raw)) kind = "listener"
                     else {

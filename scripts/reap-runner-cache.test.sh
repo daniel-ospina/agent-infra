@@ -133,7 +133,7 @@
 # for the age gate and the row passed on a tree where the gate had been deleted (#4169 review, P2).
 #
 # Hermetic: every fixture is under $T, HOME is redirected, the state dir and the install globs are
-# explicit `$T/...` paths, and the process census is a FIXTURE TABLE — NOTHING here can read or delete
+# explicit `$T/...` paths, and the census uses fixture rows or a single test child — NOTHING here can read or delete
 # the real box's `/opt/gh-runner-*`.
 set -uo pipefail
 
@@ -275,6 +275,15 @@ mk_ps() {
 PS_STUB="$T/ps-stub"
 cat >"$PS_STUB" <<'STUB'
 #!/bin/sh
+case "$*" in
+    "-p 91 -o comm=") echo Runner.Worker; exit 0 ;;
+    "-p 92 -o comm=") echo dotnet; exit 0 ;;
+    "-p 93 -o comm=") echo '  grep '; exit 0 ;;
+    "-p 94 -o comm=") echo /usr/bin/grep; exit 0 ;;
+    "-p 96 -o comm=") echo '  /usr/bin/dotnet '; exit 0 ;;
+    "-p 97 -o comm=") echo grep; exit 0 ;;
+    "-p "*) exit 1 ;;
+esac
 cat "$RC_TEST_PS_TABLE"
 STUB
 chmod +x "$PS_STUB"
@@ -287,15 +296,19 @@ chmod +x "$PS_STUB"
 PS_SEQ_STUB="$T/ps-stub-seq"
 cat >"$PS_SEQ_STUB" <<'STUB'
 #!/bin/sh
-if [ "$*" = "-p 91 -o comm=" ]; then echo Runner.Worker; exit 0; fi
-if [ "$*" = "-p 92 -o comm=" ]; then echo /usr/bin/grep; exit 0; fi
+if [ "$1" = -p ]; then
+    if [ -n "${RC_TEST_CHILD:-}" ] && [ "$2" = "$RC_TEST_CHILD" ]; then exec ps "$@"; fi
+    exec "${0%-seq}" "$@"
+fi
 n=$(cat "$RC_TEST_PS_SEQ_N" 2>/dev/null || echo 0)
 n=$((n + 1))
 printf '%s' "$n" >"$RC_TEST_PS_SEQ_N"
 if [ "${RC_TEST_PS_FAIL_AFTER:-0}" -gt 0 ] && [ "$n" -gt "${RC_TEST_PS_FAIL_AFTER:-0}" ]; then exit 1; fi
 total=$(grep -c . "$RC_TEST_PS_SEQ")
 [ "$n" -gt "$total" ] && n="$total"
-cat "$(sed -n "${n}p" "$RC_TEST_PS_SEQ")"
+table=$(sed -n "${n}p" "$RC_TEST_PS_SEQ") || exit 1
+if [ "$table" = child ]; then exec ps -ww -p "$RC_TEST_CHILD" -o pid=,command=; fi
+cat "$table"
 STUB
 chmod +x "$PS_SEQ_STUB"
 
@@ -2480,7 +2493,7 @@ STUB
 expect_pass "final boundaries" case_final_edges "$OWNER"
 
 case_spaced_worker() {
-    local owner="$1" base inst out rc cmd
+    local owner="$1" base inst out rc cmd pid
     base="$(mktemp -d "$T/spaced.XXXXXX")"
     inst="$base/gh-runner-a"
     mk_install "$inst"; mk_cache "$inst" 2
@@ -2491,7 +2504,9 @@ case_spaced_worker() {
     : >"$inst/_diag/new.log"
     for cmd in "$base/runner link/bin.2.338.2/Runner.Worker" "dotnet $base/runner link/bin/Runner.Worker.dll"; do
         mk_ps "$base/ps" "$inst" idle
-        printf ' 91 %s spawnclient 1 2 %s/run.sh\n' "$cmd" "$base" >>"$base/ps"
+        pid=91
+        [[ "$cmd" != "dotnet "* ]] || pid=92
+        printf ' %s %s spawnclient 1 2 %s/run.sh\n' "$pid" "$cmd" "$base" >>"$base/ps"
         out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
         case_check "$([ "$rc" = 0 ] && grep -Fq 'live=yes reason=worker-running' <<<"$out" &&
             [ -f "$inst/.cache/pip/blob" ] && [ -f "$inst/_work/_temp/old" ] &&
@@ -2505,13 +2520,53 @@ case_spaced_worker() {
     return $((CASE_FAIL > 0))
 }
 
+# Keep the child alive through every refresh. Its argv[0] contains a space
+# followed by slot B, but the executable belongs to slot A.
+run_dotnet_case() (
+    local child="" attempt table="$base/active" rc
+    cd "$base" || exit 1
+    trap '
+        if [ -n "$child" ]; then
+            kill "$child" 2>/dev/null
+            wait "$child" 2>/dev/null
+        fi
+        if [[ "$mode" = hidden* ]]; then chmod 700 "$base/dotnet " || exit 1; fi
+    ' EXIT
+    if [ "$source" = linux ]; then
+        mkdir -p "$a/bin.2.338.2" && cp "$(command -v sleep)" "$cmd" || exit 1
+        "$cmd" 60 & child=$!
+        for attempt in 1 2 3 4 5; do
+            ps -ww -p "$child" -o pid=,command= >"$base/active" || exit 1
+            grep -Fq "$cmd 60" "$base/active" && break
+        done
+        grep -Fq "$cmd 60" "$base/active" || exit 1
+        table=child
+    fi
+    case "$mode" in
+        hidden*) chmod 000 "$base/dotnet " || exit 1 ;;
+        unlinked*) rm "$alias" || exit 1 ;;
+    esac
+    printf '%s\n' "$table" >>"$base/seq" || exit 1
+    RC_TEST_CHILD="$child" REAP_RC_LIVE_CACHE_CAP_MB="$cap" RC_TEST_PS_SEQ="$base/seq" \
+        RC_TEST_PS_SEQ_N="$base/n" PS_STUB="$PS_SEQ_STUB" \
+        run_owner "$owner" "$base" "$base/idle" --apply --min-cache-mb 1
+    rc=$?
+    if [ -n "$child" ]; then kill -0 "$child" || exit 1; fi
+    exit "$rc"
+)
+
 case_dotnet() {
-    local owner="$1" mode phase base a b alias cmd pid out rc reason cap attempt
-    for mode in alias exec untracked real runtime roll listener mixed grep config normal; do
+    local owner="$1" mode phase base a b alias cmd pid out rc reason cap source variant
+    for variant in alias alias-dll exec untracked relative relative-dll hidden hidden-dll unlinked unlinked-dll \
+        linux-alias linux-relative linux-relative-dll linux-hidden linux-hidden-dll linux-unlinked linux-unlinked-dll \
+        runtime roll listener mixed grep config native bare impostor missing normal padded; do
+        source=fixture
+        if [[ "$variant" = linux-* ]]; then
+            [[ "$OSTYPE" = linux* ]] || continue
+            source=linux
+        fi
+        mode="${variant#linux-}"
         for phase in initial refresh; do
-            if [ "$mode" = real ]; then
-                [[ "$OSTYPE" = linux* && "$phase" = initial ]] || continue
-            fi
             base="$(mktemp -d "$T/dotnet.XXXXXX")" || return 1
             a="$base/gh-runner-a"; b="$base/gh-runner-b"
             mk_install "$a"; mk_install "$b"; mk_cache "$a" 2; mk_cache "$b" 2
@@ -2522,7 +2577,7 @@ case_dotnet() {
             : >"$a/_diag/new.log"
             mk_ps "$base/idle" "$a" idle
             case "$mode" in
-                alias|exec|untracked|real)
+                alias|alias-dll|exec|untracked|relative*|hidden*|unlinked*)
                     alias="$base/dotnet $b"
                     [ "$mode" != exec ] || alias="$base/dotnet exec $b"
                     mkdir -p "${alias%/*}" || return 1
@@ -2531,30 +2586,26 @@ case_dotnet() {
                     else
                         ln -s "$a" "$alias" || return 1
                     fi
-                    cmd="$alias/bin.2.338.2/Runner.Worker" ;;
+                    cmd="$alias/bin.2.338.2/Runner.Worker"
+                    if [[ "$mode" = relative* ]]; then cmd="./${cmd#"$base"/}"; fi
+                    if [[ "$mode" = *-dll ]]; then cmd="$cmd.dll"; fi ;;
                 runtime) cmd="dotnet exec --runtimeconfig Runner.Worker.runtimeconfig.json Runner.Worker.dll spawnclient 1 2" ;;
                 roll) cmd="dotnet --roll-forward Major Runner.Worker.dll" ;;
                 listener|mixed) cmd="dotnet --roll-forward Major Runner.Listener.dll" ;;
                 grep) cmd="grep Runner.Worker.dll file" ;;
                 config) cmd="dotnet exec --runtimeconfig Runner.Worker.runtimeconfig.json other.dll" ;;
-                normal) cmd="dotnet $b/bin/Runner.Worker.dll" ;;
+                native) cmd="dotnet $b/bin/Runner.Worker" ;;
+                bare) cmd="dotnet Runner.Worker.dll" ;;
+                normal|padded|impostor|missing) cmd="dotnet $b/bin/Runner.Worker.dll" ;;
             esac
-            if [ "$mode" = real ]; then
-                # Capture only this child so unrelated host processes cannot mask a misattribution.
-                mkdir -p "$a/bin.2.338.2" && cp "$(command -v sleep)" "$cmd" || return 1
-                "$cmd" 2 & pid=$!
-                # The first snapshot may precede exec.
-                for attempt in 1 2 3 4 5; do
-                    ps -ww -p "$pid" -o pid=,command= >"$base/active" || return 1
-                    grep -Fq "$cmd 2" "$base/active" && break
-                done
-                wait "$pid" || return 1
-                grep -Fq "$cmd 2" "$base/active" || return 1
-            else
-                pid=91
-                [ "$mode" != grep ] || pid=92
-                printf '%s %s\n' "$pid" "$cmd" >"$base/active"
-            fi
+            pid=91
+            case "$mode" in
+                grep) pid=94 ;;
+                missing) pid=95 ;;
+                padded) pid=96 ;;
+                normal|native|bare|runtime|roll|listener|mixed|config) pid=92 ;;
+            esac
+            printf '%s %s\n' "$pid" "$cmd" >"$base/active"
             cap=0
             if [ "$mode" = mixed ]; then
                 printf '93 %s/bin/Runner.Worker spawnclient\n' "$a" >>"$base/active"
@@ -2565,24 +2616,48 @@ case_dotnet() {
                 printf '%s\n' "$base/idle" >"$base/seq"
                 reason="reason=toctou:unattributed-runner-process"
             fi
-            printf '%s\n' "$base/active" >>"$base/seq"
-            out="$(REAP_RC_LIVE_CACHE_CAP_MB="$cap" RC_TEST_PS_SEQ="$base/seq" RC_TEST_PS_SEQ_N="$base/n" PS_STUB="$PS_SEQ_STUB" \
-                run_owner "$owner" "$base" "$base/idle" --apply --min-cache-mb 1)"; rc=$?
+            out="$(run_dotnet_case)"; rc=$?
             case "$mode" in
-                normal|grep|config)
+                normal|padded|grep|config)
                     case_check "$([ "$rc" = 0 ] && grep -Fq "REAPED $a/.cache" <<<"$out" &&
                         [ ! -e "$a/.cache" ] && [ ! -e "$a/_work/_temp/old" ] && [ ! -e "$a/_diag/old.log" ] &&
                         echo 0 || echo 1)" "$mode $phase allows idle sibling cleanup"
-                    if [ "$mode" = normal ]; then
+                    if [ "$mode" = normal ] || [ "$mode" = padded ]; then
                         case_check "$([ -f "$b/.cache/pip/blob" ] && grep -Fq 'worker-running' <<<"$out" &&
-                            echo 0 || echo 1)" "$phase attributes the DLL to its slot"
+                            echo 0 || echo 1)" "$mode $phase attributes the DLL to its slot"
                     fi ;;
                 *)
                     case_check "$([ "$rc" = 3 ] && grep -Fq "$reason" <<<"$out" &&
                         [ -f "$a/.cache/pip/blob" ] && [ -f "$a/_work/_temp/old" ] &&
                         [ -f "$a/_diag/old.log" ] && [ -f "$base/_cache/pip/blob" ] &&
-                        echo 0 || echo 1)" "$mode $phase protects all sinks as unattributed (rc=$rc)" ;;
+                        echo 0 || echo 1)" "$variant $phase protects all sinks as unattributed (rc=$rc)" ;;
             esac
+        done
+    done
+    return $((CASE_FAIL > 0))
+}
+
+case_grep_rows() {
+    local owner="$1" base a b cmd pid out rc
+    base="$(mktemp -d "$T/grep.XXXXXX")" || return 1
+    a="$base/gh-runner-a"; b="$base/gh-runner-b"
+    mk_install "$a"; mk_install "$b"
+    for cmd in "grep $a/bin/Runner.Worker $b/bin/Runner.Listener" \
+        "grep bin/Runner.Worker file" "grep -F [Runner.Worker]"; do
+        # The PID selects plain, padded or absolute grep, a worker, then a failed lookup.
+        for pid in 97 93 94 91 95; do
+            mk_cache "$a" 2 || return 1
+            printf '%s %s\n' "$pid" "$cmd" >"$base/ps"
+            out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+            if [ "$pid" = 97 ] || [ "$pid" = 93 ] || [ "$pid" = 94 ]; then
+                case_check "$([ "$rc" = 0 ] && [ ! -e "$a/.cache" ] &&
+                    grep -Fq "REAPED $a/.cache" <<<"$out" && echo 0 || echo 1)" \
+                    "verified grep permits cleanup ($pid $cmd, rc=$rc)"
+            else
+                case_check "$([ "$rc" = 3 ] && [ -f "$a/.cache/pip/blob" ] &&
+                    grep -Fq 'live=unknown reason=unattributed-runner-process' <<<"$out" && echo 0 || echo 1)" \
+                    "unverified grep protects the cache ($pid $cmd, rc=$rc)"
+            fi
         done
     done
     return $((CASE_FAIL > 0))
@@ -2815,6 +2890,7 @@ case_unrelated_run() {
 
 expect_pass "whitespace in worker aliases" case_spaced_worker "$OWNER"
 expect_pass "dotnet aliases and standalone DLL tokens" case_dotnet "$OWNER"
+expect_pass "multi-word grep rows require process verification" case_grep_rows "$OWNER"
 expect_pass "census ingestion and trailer" case_census_input "$OWNER"
 expect_pass "custom shared cache overlap" case_shared_overlap "$OWNER"
 expect_pass "physical shared cache ancestors" case_shared_ancestors "$OWNER"
