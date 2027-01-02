@@ -107,6 +107,10 @@ for sep, inside in itertools.product((" ", "\t", "\n", "-"), (False, True)):
     args = [str(absolute), str(relative.relative_to(cwd))]
     raw = b"wait\0" + b"\0".join(map(os.fsencode, args)) + b"\0"
     cmdline.write_bytes(raw)
+    if sep == " " and not inside:
+        cmdline.write_bytes(raw + b"a" * 300 + b"\0")
+        check("single component beyond NAME_MAX", linux, 0)
+        cmdline.write_bytes(raw)
     check("proc " + repr(root.name), linux, 0)
     if sys.platform == "linux" and sep == "-" and inside:
         # The holder disappears between the argv read and the link walk.
@@ -601,7 +605,7 @@ for scenario in ("mount", "open", "replace", "young", "foreign", "nested"):
         f.close()
 
 # Resume denied walks against real links while controlling both permission boundaries.
-import errno, subprocess
+import contextlib, errno, subprocess
 root = base / "foreign-args"
 root.mkdir()
 held, idle = root / "uv-held.lock", root / "uv-idle.lock"
@@ -612,21 +616,8 @@ config = private / "config.json"
 config.touch()
 lstat = os.lstat
 readlink = os.readlink
+open_fd = os.open
 shared = worker.shared_paths
-
-def denied(path, **kwargs):
-    if os.path.dirname(path) == str(private):
-        raise PermissionError(errno.EACCES, "permission denied", path)
-    return (readlink if case == "readlink" else lstat)(path, **kwargs)
-
-def resolve(argv, data=None):
-    assert argv == ["/usr/bin/python3", "-ISB", "-c", worker.RESOLVE_LINKS]
-    assert len(json.loads(data)["walks"]) == 1
-    probe = denied if case == "unresolved" else lstat
-    with patch("os.lstat", probe), patch("os.readlink", readlink), patch("sys.stdin", io.BytesIO(data)), \
-         patch("sys.stdout", io.StringIO()) as result:
-        exec(worker.RESOLVE_LINKS, {})
-    return result.getvalue().encode()
 
 def unprivileged_paths(path):
     with patch("os.geteuid", return_value=1000):
@@ -637,14 +628,44 @@ def age_controls():
         file.touch()
         os.utime(file, (1, 1))
 
-for case in ("direct", "readlink", "self", "thread-self", "config", "unresolved"):
+def check_foreign(case, alias):
+    private = alias.parent
+
+    def denied(path, *args, **kwargs):
+        fd = kwargs.get("dir_fd")
+        if case in ("open", "parent", "parent-only"):
+            name, directory = (private.name, private.parent) if case == "open" else ("..", private)
+            if fd is not None and path == name and os.path.samestat(os.fstat(fd), directory.stat()):
+                raise PermissionError(errno.EACCES, "permission denied", path)
+            return open_fd(path, *args, **kwargs)
+        if fd is not None and os.path.samestat(os.fstat(fd), private.stat()):
+            raise PermissionError(errno.EACCES, "permission denied", path)
+        return (readlink if case == "readlink" else lstat)(path, **kwargs)
+
+    def resolve(argv, data=None):
+        assert argv == ["/usr/bin/python3", "-ISB", "-c", worker.RESOLVE_LINKS]
+        walks = json.loads(data)["walks"]
+        assert len(walks) == 1
+        if case in ("deep", "open"):
+            assert len(os.fsencode(walks[0][2])) > 4466 and walks[0][3] == ["settings"], walks
+        probe = denied if case == "unresolved" else lstat
+        with patch("os.lstat", probe), patch("os.readlink", readlink), patch("os.open", open_fd), \
+             patch("sys.stdin", io.BytesIO(data)), \
+             patch("sys.stdout", io.StringIO()) as result:
+            exec(worker.RESOLVE_LINKS, {})
+        return result.getvalue().encode()
+
     age_controls()
     if alias.is_symlink():
         alias.unlink()
     arg = alias
     cwd = str(base)
-    if case in ("direct", "readlink", "unresolved"):
+    if case in ("direct", "readlink", "unresolved", "deep", "open"):
         alias.symlink_to(held)
+    elif case in ("parent", "parent-only"):
+        arg = private / ".."
+        if case == "parent":
+            arg = arg / root.name / held.name
     elif case == "config":
         arg = config
     else:
@@ -654,47 +675,94 @@ for case in ("direct", "readlink", "self", "thread-self", "config", "unresolved"
             cwd = str(root)
     tasks = [("22", cwd, "/"), ("23", str(root), "/")]
     record = ("22", cwd, None, "/", tasks, [str(arg), str(arg)])
+    operation = "os.open" if case in ("open", "parent", "parent-only") else "os.lstat"
+    if case == "readlink":
+        operation = "os.readlink"
     with patch.object(worker, "process_args", return_value=[record]), \
          patch.object(worker, "census", return_value=(set(), set())), \
          patch.object(worker, "shared_paths", side_effect=unprivileged_paths), \
          patch.object(worker, "privileged", side_effect=resolve) as probe, \
-         patch("os.readlink" if case == "readlink" else "os.lstat", denied), patch("sys.platform", "linux"), \
+         patch(operation, denied), patch("sys.platform", "linux"), \
          patch.dict(os.environ, LP_PROC_ROOT=""), patch("signal.alarm"), patch("signal.signal"), \
          patch("sys.argv", ["worker", str(root), "apply", "86400", "60"]), \
          patch("sys.stdout", io.StringIO()) as output, patch("sys.stderr", io.StringIO()) as errors:
         rc = worker.main()
     assert rc == (3 if case == "unresolved" else 0), (case, rc, errors.getvalue())
-    assert held.is_file() == (case != "config"), (case, output.getvalue())
+    assert held.is_file() == (case not in ("config", "parent-only")), (case, output.getvalue())
     assert idle.is_file() == (case == "unresolved"), (case, output.getvalue())
     assert probe.called, case
     if case == "unresolved":
         assert "PermissionError" in errors.getvalue() and "REMOVED " not in output.getvalue()
     print("PASS foreign arguments", case)
 
-if sys.platform == "linux" and os.geteuid() and pathlib.Path("/usr/bin/sudo").exists() and \
-        subprocess.run(["/usr/bin/sudo", "-n", "true"], capture_output=True).returncode == 0:
+def check_live(arg, label, *extra):
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(arg), *extra]) as holder:
+        try:
+            result = subprocess.run(["bash", str(here / "reap-tmp-scratch.sh"), "--apply", "--root", str(root)],
+                                    capture_output=True, text=True)
+            assert holder.poll() is None and result.returncode == 0, (label, result.stdout, result.stderr)
+            assert held.is_file() and not idle.exists(), (label, result.stdout)
+            assert "census=ok candidates=1 reaped=1 kept=1 " in result.stdout, result.stdout
+            print("PASS live host census", label)
+        finally:
+            holder.terminate()
+
+def check_root_owned(private, name):
     age_controls()
-    private = base / "root-private"
-    alias = private / "alias"
+    alias = private / name
     sudo = ["/usr/bin/sudo", "-n"]
     subprocess.run([*sudo, "mkdir", "-m", "0700", str(private)], check=True)
     try:
         subprocess.run([*sudo, "ln", "-s", str(held), str(alias)], check=True)
         assert private.stat().st_uid == 0 and private.stat().st_mode & 0o777 == 0o700
         assert not os.access(private, os.X_OK)
-        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(alias)]) as holder:
-            try:
-                result = subprocess.run(["bash", str(here / "reap-tmp-scratch.sh"), "--apply", "--root", str(root)],
-                                        capture_output=True, text=True)
-                assert holder.poll() is None and result.returncode == 0, (result.stdout, result.stderr)
-                assert "census=ok candidates=1 reaped=1 kept=1 " in result.stdout, result.stdout
-                assert held.is_file() and not idle.exists()
-                print("PASS live host census with root-owned direct alias")
-            finally:
-                holder.terminate()
+        check_live(alias, "root-owned " + name)
     finally:
         subprocess.run([*sudo, "rm", "-f", "--", str(alias)], check=True)
         subprocess.run([*sudo, "rmdir", "--", str(private)], check=True)
+
+if sys.platform == "linux":
+    age_controls()
+    check_live(held, "single component beyond NAME_MAX", "a" * 300)
+    can_sudo = os.geteuid() and pathlib.Path("/usr/bin/sudo").exists() and \
+        subprocess.run(["/usr/bin/sudo", "-n", "true"], capture_output=True).returncode == 0
+    if can_sudo:
+        check_root_owned(base / "root-private", "alias")
+
+    # Each link fits in the kernel's buffer. Their combined expansion does not.
+    with contextlib.ExitStack() as cleanup:
+        anchor = base / "expanded-arguments"
+        anchor.mkdir()
+        fd = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY)
+        cleanup.callback(os.close, fd)
+        for name in ("first", "next"):
+            component = name[0] * 200
+            os.symlink("/".join([component] * 11), name, dir_fd=fd)
+            cleanup.callback(os.unlink, name, dir_fd=fd)
+            for _ in range(11):
+                os.mkdir(component, dir_fd=fd)
+                cleanup.callback(os.rmdir, component, dir_fd=fd)
+                fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                cleanup.callback(os.close, fd)
+        deep = anchor / "first" / "next"
+        os.symlink(held, "settings", dir_fd=fd)
+        cleanup.callback(os.unlink, "settings", dir_fd=fd)
+        age_controls()
+        assert os.path.samefile(deep / "settings", held)
+        check_live(deep / "settings", "expanded alias beyond PATH_MAX")
+        private = deep / "private"
+        os.mkdir("private", 0o700, dir_fd=fd)
+        cleanup.callback(os.rmdir, "private", dir_fd=fd)
+        for case in ("deep", "open"):
+            try:
+                check_foreign(case, private / "settings")
+            finally:
+                (private / "settings").unlink(missing_ok=True)
+        if can_sudo:
+            check_root_owned(deep / "root-private", "settings")
+
+for case in ("direct", "readlink", "self", "thread-self", "config", "unresolved", "parent", "parent-only"):
+    check_foreign(case, alias)
 
 # A controller can name a path without opening it. Resolving a link must
 # not erase the original path to the link itself.

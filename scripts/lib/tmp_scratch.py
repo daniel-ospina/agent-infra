@@ -17,11 +17,13 @@ FILE = re.compile(r"(?:pi-bash-[\w.-]+\.log|uv-[\w.-]+\.lock|gh-rest-read\.[\w-]
                   r"|pi-reap-git\.[\w-]+\.ct|pi-reap-pr(?:rows|seen|calls|err|dead|h|he|une-start|une-now)?\.[\w-]+)")
 TREE = re.compile(r"(?:pi-verify|pi-test|vfy)-[\w.-]+")
 MARKER = ".pi-tmp-scratch"
+DOTDOT_FLAGS = (getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) or os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC
+DIR_FLAGS = DOTDOT_FLAGS | os.O_NOFOLLOW
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
 # Cross-user probes run in an isolated system interpreter without site imports.
 # PROC opens only kernel records. RESOLVE_LINKS inspects denied process-table
-# paths with lstat/readlink only, never opening caller paths.
+# paths via directory descriptors, never opening non-directory entries.
 PROC = r"""
 import ctypes, json, os, time
 
@@ -147,52 +149,106 @@ RESOLVE_LINKS = r"""
 import errno, json, os, stat, sys
 from collections import deque
 
+DOTDOT_FLAGS = (getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) or os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC
+DIR_FLAGS = DOTDOT_FLAGS | os.O_NOFOLLOW
+
+def close_fd(fd):
+    if fd is not None and fd != root_fd:
+        os.close(fd)
+
+def open_dir_chain(prefix):
+    dfd = root_fd
+    try:
+        for comp in prefix.split("/"):
+            if comp:
+                next_fd = os.open(comp, DIR_FLAGS, dir_fd=dfd)
+                close_fd(dfd)
+                dfd = next_fd
+    except (FileNotFoundError, NotADirectoryError):
+        close_fd(dfd)
+        return None
+    except BaseException:
+        close_fd(dfd)
+        raise
+    return dfd
+
 data = json.load(sys.stdin)
 captured = data["captured"]
 walks = data["walks"]
 paths = set()
-while walks:
-    process, tasks, prefix, remaining, thread, links = walks.pop()
-    parts = deque(remaining)
-    while parts:
-        part = parts.popleft()
-        if part in ("", "."):
-            continue
-        if part == "..":
-            prefix = os.path.dirname(prefix)
-            continue
-        parent = prefix
-        prefix = os.path.join(parent, part)
-        paths.add(prefix)
-        if sys.platform == "linux" and prefix == "/proc/self":
-            target = process
-        elif sys.platform == "linux" and prefix == "/proc/thread-self":
-            if thread is None:
-                if links < 40:
-                    for task in tasks:
-                        walks.append((process, tasks, "/", [*task.split("/"), *parts], task, links + 1))
-                break
-            target = thread
-        elif prefix in captured:
-            target = captured[prefix]
-            if target is None:
-                raise ValueError("missing process link")
-        else:
-            try:
-                if not stat.S_ISLNK(os.lstat(prefix).st_mode):
+root_fd = os.open("/", DIR_FLAGS)
+try:
+    while walks:
+        process, tasks, prefix, remaining, thread, links = walks.pop()
+        parts = deque(remaining)
+        cur_fd = open_dir_chain(prefix)
+        try:
+            while parts:
+                part = parts.popleft()
+                if part in ("", "."):
                     continue
-                target = os.readlink(prefix)
-            except (FileNotFoundError, NotADirectoryError):
-                continue
-            except OSError as error:
-                if error.errno == errno.ENAMETOOLONG:
+                if part == "..":
+                    prefix = os.path.dirname(prefix)
+                    # A denied walk may consist solely of this parent lookup.
+                    paths.add(prefix)
+                    if cur_fd is not None:
+                        next_fd = root_fd if prefix == "/" else os.open("..", DOTDOT_FLAGS, dir_fd=cur_fd)
+                        close_fd(cur_fd)
+                        cur_fd = next_fd
                     continue
-                raise
-        links += 1
-        if links > 40:
-            break
-        prefix = "/" if target.startswith("/") else parent
-        parts.extendleft(reversed(target.split("/")))
+                parent = prefix
+                prefix = os.path.join(parent, part)
+                paths.add(prefix)
+                if sys.platform == "linux" and prefix == "/proc/self":
+                    target = process
+                elif sys.platform == "linux" and prefix == "/proc/thread-self":
+                    if thread is None:
+                        if links < 40:
+                            for task in tasks:
+                                walks.append((process, tasks, "/", [*task.split("/"), *parts], task, links + 1))
+                        break
+                    target = thread
+                elif prefix in captured:
+                    target = captured[prefix]
+                    if target is None:
+                        raise ValueError("missing process link")
+                elif cur_fd is None:
+                    continue
+                else:
+                    try:
+                        st = os.lstat(part, dir_fd=cur_fd)
+                        if stat.S_ISLNK(st.st_mode):
+                            target = os.readlink(part, dir_fd=cur_fd)
+                        elif stat.S_ISDIR(st.st_mode):
+                            if any(p not in ("", ".") for p in parts):
+                                next_fd = os.open(part, DIR_FLAGS, dir_fd=cur_fd)
+                                close_fd(cur_fd)
+                                cur_fd = next_fd
+                            continue
+                        else:
+                            close_fd(cur_fd)
+                            cur_fd = None
+                            continue
+                    except OSError as error:
+                        if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                            raise
+                        close_fd(cur_fd)
+                        cur_fd = None
+                        continue
+                links += 1
+                if links > 40:
+                    break
+                if target.startswith("/"):
+                    prefix = "/"
+                    close_fd(cur_fd)
+                    cur_fd = root_fd
+                else:
+                    prefix = parent
+                parts.extendleft(reversed(target.split("/")))
+        finally:
+            close_fd(cur_fd)
+finally:
+    os.close(root_fd)
 print(json.dumps(list(paths)))
 """
 
@@ -483,75 +539,123 @@ def shared_paths(root):
             tasks.append(task)
         processes.append((process, tuple(tasks), directories, exe, argv))
 
+    def close_fd(fd):
+        if fd is not None and fd != root_fd:
+            os.close(fd)
+
+    def local_only(error, dir_path):
+        return (error.errno != errno.EACCES or os.environ.get("LP_PROC_ROOT") or os.geteuid() == 0
+                or dir_path == root or dir_path.startswith(root + "/"))
+
     def remember(value, thread=None, links=0):
         # Preserve every component, including an alias followed by another
         # symlink that would resolve outside a disposable tree.
         prefix = "/"
         parts = deque(value.split("/"))
-        while parts:
-            part = parts.popleft()
-            if part in ("", "."):
-                continue
-            if part == "..":
-                prefix = os.path.dirname(prefix)
-                continue
-            parent = prefix
-            prefix = os.path.join(parent, part)
-            paths.add(prefix)
-            if sys.platform == "linux" and prefix == "/proc/self":
-                target = process
-            elif sys.platform == "linux" and prefix == "/proc/thread-self":
-                # Bind once per branch, even if a later symlink introduces
-                # thread-self again. Each branch has its own hop budget.
-                if thread is None:
-                    if links < 40:
-                        suffix = "/".join(parts)
-                        for task in tasks:
-                            remember(task + "/" + suffix, task, links + 1)
-                    return
-                target = thread
-            elif prefix in captured:
-                target = captured[prefix]
-                if target is None:
-                    raise ValueError("missing process link")
-            else:
-                try:
-                    if not stat.S_ISLNK(os.lstat(prefix).st_mode):
-                        continue
-                    target = os.readlink(prefix)
-                except (FileNotFoundError, NotADirectoryError):
+        # The expanded spelling can exceed PATH_MAX. Only pass one name
+        # to the kernel, keeping the spelling for matches and proc links.
+        cur_fd = root_fd
+        try:
+            while parts:
+                part = parts.popleft()
+                if part in ("", "."):
                     continue
-                except PermissionError as error:
-                    if (error.errno != errno.EACCES or os.environ.get("LP_PROC_ROOT") or os.geteuid() == 0
-                            or parent == root or parent.startswith(root + "/")):
-                        raise
-                    # The unseen component itself may alias a differently named file.
-                    blocked.add((process, tasks, parent, (part, *parts), thread, links))
-                    return
-                except OSError as error:
-                    if error.errno == errno.ENAMETOOLONG:
-                        continue
-                    raise
-            links += 1
-            if links > 40:
-                break
-            prefix = "/" if target.startswith("/") else parent
-            parts.extendleft(reversed(target.split("/")))
-
-    for process, tasks, directories, exe, argv in processes:
-        for directory in directories:
-            remember(directory)
-        if exe:
-            remember(exe)
-        for token in argv:
-            # The first "=" can introduce a value or be part of a path.
-            _, separator, value = token.partition("=")
-            for spelling in (token, value) if separator else (token,):
-                if spelling.startswith("/"):
-                    remember(spelling)
+                if part == "..":
+                    child = prefix
+                    prefix = os.path.dirname(prefix)
+                    if cur_fd is not None:
+                        try:
+                            next_fd = root_fd if prefix == "/" else os.open("..", DOTDOT_FLAGS, dir_fd=cur_fd)
+                        except PermissionError as error:
+                            if local_only(error, child):
+                                raise
+                            blocked.add((process, tasks, child, (part, *parts), thread, links))
+                            return
+                        close_fd(cur_fd)
+                        cur_fd = next_fd
+                    continue
+                parent = prefix
+                prefix = os.path.join(parent, part)
+                paths.add(prefix)
+                if sys.platform == "linux" and prefix == "/proc/self":
+                    target = process
+                elif sys.platform == "linux" and prefix == "/proc/thread-self":
+                    if thread is None:
+                        close_fd(cur_fd)
+                        cur_fd = None
+                        if links < 40:
+                            suffix = "/".join(parts)
+                            for task in tasks:
+                                remember(task + "/" + suffix, task, links + 1)
+                        return
+                    target = thread
+                elif prefix in captured:
+                    target = captured[prefix]
+                    if target is None:
+                        raise ValueError("missing process link")
+                elif cur_fd is None:
+                    continue
                 else:
-                    for directory in directories:
-                        remember(os.path.join(directory, spelling))
+                    dir_path = parent
+                    try:
+                        st = os.lstat(part, dir_fd=cur_fd)
+                        if stat.S_ISLNK(st.st_mode):
+                            target = os.readlink(part, dir_fd=cur_fd)
+                        elif stat.S_ISDIR(st.st_mode):
+                            if any(p not in ("", ".") for p in parts):
+                                dir_path = prefix
+                                next_fd = os.open(part, DIR_FLAGS, dir_fd=cur_fd)
+                                close_fd(cur_fd)
+                                cur_fd = next_fd
+                            continue
+                        else:
+                            close_fd(cur_fd)
+                            cur_fd = None
+                            continue
+                    except PermissionError as error:
+                        if local_only(error, dir_path):
+                            raise
+                        # O_SEARCH may deny the directory before the first lookup inside it.
+                        remaining = tuple(parts) if dir_path == prefix else (part, *parts)
+                        blocked.add((process, tasks, dir_path, remaining, thread, links))
+                        return
+                    except OSError as error:
+                        if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                            raise
+                        close_fd(cur_fd)
+                        cur_fd = None
+                        continue
+                links += 1
+                if links > 40:
+                    break
+                if target.startswith("/"):
+                    prefix = "/"
+                    close_fd(cur_fd)
+                    cur_fd = root_fd
+                else:
+                    prefix = parent
+                parts.extendleft(reversed(target.split("/")))
+        finally:
+            close_fd(cur_fd)
+
+    root_fd = os.open("/", DIR_FLAGS)
+    try:
+        for process, tasks, directories, exe, argv in processes:
+            for directory in directories:
+                remember(directory)
+            if exe:
+                remember(exe)
+            for token in argv:
+                # The first "=" can introduce a value or be part of a path.
+                _, separator, value = token.partition("=")
+                for spelling in (token, value) if separator else (token,):
+                    if spelling.startswith("/"):
+                        remember(spelling)
+                    else:
+                        for directory in directories:
+                            remember(os.path.join(directory, spelling))
+    finally:
+        os.close(root_fd)
     if blocked:
         data = json.dumps({"captured": captured, "walks": list(blocked)}).encode()
         resolved = json.loads(privileged(["/usr/bin/python3", "-ISB", "-c", RESOLVE_LINKS], data=data))
