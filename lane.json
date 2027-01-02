@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/fix-5175.log"
+    },
+    {
+      "kind": "sha",
+      "value": "d63b325d36cbea556f31e93572066170929308a1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 101,
+  "ended_at": 1798886569,
+  "exit_code": 0,
+  "heartbeat_at": 1798886569,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "fixer",
+  "lane_id": "pi-cell-5.kfixer-5175-1798886468-p3925713-ec3e1ae1",
+  "lease_until": 1798923169,
+  "pid": 3925713,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1798886468,
+  "state": "DONE",
+  "tag": "5175",
+  "worktree": "/home/cmux/agent-infra"
+}
