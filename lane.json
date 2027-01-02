@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/merge-5175.log"
+    },
+    {
+      "kind": "sha",
+      "value": "d63b325d36cbea556f31e93572066170929308a1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 124,
+  "ended_at": 1798886301,
+  "exit_code": 0,
+  "heartbeat_at": 1798886301,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-5.kreviewer-5175-1798886177-p3676470-5c65d5aa",
+  "lease_until": 1798888701,
+  "pid": 3676470,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1798886177,
+  "state": "DONE",
+  "tag": "5175",
+  "worktree": "/home/cmux/agent-infra"
+}
