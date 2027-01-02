@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18091.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/18052-trello-connector"
+    },
+    {
+      "kind": "sha",
+      "value": "eeca8a065d2d7e42a81518630c1d440840ab1c56"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18091"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2805,
+  "ended_at": 1798877197,
+  "exit_code": 0,
+  "heartbeat_at": 1798877197,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-18091-1798874392-p2740974-fd22d3cc",
+  "lease_until": 1798913797,
+  "pid": 2740974,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798874392,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18091",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18091"
+}
