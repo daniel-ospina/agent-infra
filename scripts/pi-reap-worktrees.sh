@@ -4077,6 +4077,8 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
     mkdir -p "$dir" || { log "BACKUP-FAIL $path cannot create $dir"; return 1; }
     # Allocate the entire set atomically. One branch's .index.patch can be another's .patch.
     dir="$(mktemp -d "$dir/$slug.XXXXXX")" || return 1
+    # Pin the new directory until stampable_backup returns, even if its name is reused.
+    exec 7<"$dir" || return 1
     patch="$dir/$slug.patch"
     tarf="$dir/$slug.untracked.tar.gz"
     listf="$(mktemp "${TMPDIR:-/tmp}/pi-reap-bk-list.XXXXXX")" || return 1
@@ -4171,7 +4173,7 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
         printf 'created=%s\n' "$("$DATE_BIN" -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
     } >"$dir/$slug.manifest" 2>/dev/null || { rm -f "$out" "$listf"; return 1; }
     log "BACKUP captured $path (tracked=$nt untracked=$nu ahead=$ahead)"
-    printf '%s\n' "$dir/$slug"
+    _bk="$dir/$slug"
     rm -f "$out" "$listf"
     return 0
 }
@@ -4192,14 +4194,29 @@ if (prefix != root + "/" + day + "/" + private + "/" + slug
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 day_fd = os.open(day, flags, dir_fd=os.open(root, os.O_RDONLY | os.O_DIRECTORY))
 fd = os.open(private, flags, dir_fd=day_fd)
+if not os.path.samestat(os.fstat(7), os.fstat(fd)):
+    sys.exit(1)
 for suffix in (".patch", ".index.patch", ".commits.patch", ".untracked.tar.gz", ".manifest"):
     try:
         os.unlink(slug + suffix, dir_fd=fd)
     except FileNotFoundError:
         pass
+if not os.path.samestat(os.fstat(fd), os.stat(private, dir_fd=day_fd, follow_symlinks=False)):
+    sys.exit(1)
 os.rmdir(private, dir_fd=day_fd)
 ' "$REAP_WT_BACKUP_DIR" "$1" 2>/dev/null
 }
+
+# Keep descriptor 7 local to this subshell. Only publish a usable prefix.
+stampable_backup() (
+    local p="$1" _gd="$5" _bk
+    backup_before_removal "$p" "$2" "$3" "$4" || return 1
+    if ! payload_stamp "$p" "$_bk" "$_gd" >/dev/null; then
+        discard_unstampable_backup "$_bk" || log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
+        return 2
+    fi
+    printf '%s\n' "$_bk"
+)
 
 # delete_lane_branch <branch-ref> <expected-oid> — remove the BRANCH half of a lane-residue record.
 # Prints the outcome; 0 = deleted, 1 = kept (with the reason on stdout, so the caller reports it).
@@ -7193,17 +7210,7 @@ run() {
                             REMOVE_SKIP_VERDICT=backup-changed
                             log "REMOVE-SKIP $p payload exceeds stamp limit or unreadable"
                             rc=2
-                        elif ! _bk="$(backup_before_removal "$p" "$b" "$h" "$reason")"; then
-                            log_line "         PRESERVED — the backup did NOT verify, so nothing was removed (reason=$reason; see $REAP_WT_LOG)"
-                            log "BACKUP-UNVERIFIED-KEEP $p reason=$reason"
-                            FAILED=$((FAILED + 1))
-                            continue
-                        elif ! payload_stamp "$p" "$_bk" "$_gd" >/dev/null; then
-                            discard_unstampable_backup "$_bk" || log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
-                            REMOVE_SKIP_VERDICT=backup-changed
-                            log "REMOVE-SKIP $p payload and backup exceed stamp limit or unreadable"
-                            rc=2
-                        else
+                        elif _bk="$(stampable_backup "$p" "$b" "$h" "$reason" "$_gd")"; then
                             log "BACKUP ok $p -> ${_bk%/*}"
                             log_line "         BACKUP verified -> ${_bk%/*}"
                             # Forced removal bypasses remove_one. Recheck holders here too,
@@ -7213,6 +7220,15 @@ run() {
                             else
                                 rc=2
                             fi
+                        elif [ "$?" = 2 ]; then
+                            REMOVE_SKIP_VERDICT=backup-changed
+                            log "REMOVE-SKIP $p payload and backup exceed stamp limit or unreadable"
+                            rc=2
+                        else
+                            log_line "         PRESERVED — the backup did NOT verify, so nothing was removed (reason=$reason; see $REAP_WT_LOG)"
+                            log "BACKUP-UNVERIFIED-KEEP $p reason=$reason"
+                            FAILED=$((FAILED + 1))
+                            continue
                         fi
                     else
                         # ⛔ A `remote-holds` ROW IS RE-PROVED AT THIS INSTANT (#3371 review, P1): its

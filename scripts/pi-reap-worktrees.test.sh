@@ -1661,9 +1661,23 @@ for phase in capture recheck stage-zero; do
     assert_eq "$("$REAL_GIT" -C "$WT" ls-files -u)" "$(tail -n 3 "$injected.stages")" "$ENV all stages preserved"
 done
 
+cat >"$T/bin/replace-backup" <<'SHIM'
+#!/usr/bin/env bash
+set -eu
+case "${3:-}:${5:-}" in
+    *"def visit(path):"*:"$BACKUPS"/*/*)
+        mv "$5" "$BACKUPS/original"
+        mkdir "$5"
+        printf '%05000d\n' 0 >"$5/feat_4342-tm.patch"
+        printf '%s\n' "$5" >"$BACKUPS/replaced" ;;
+esac
+exec python3 "$@"
+SHIM
+chmod +x "$T/bin/replace-backup" || exit 1
+
 for class in interrupted-add abandoned-wip; do
     # A scheduled retry must not accumulate archives for a checkout it cannot stamp.
-    for phase in over-limit combined-limit; do
+    for phase in over-limit combined-limit replaced-backup; do
         ENV="G4342-$class-$phase"; REPO="$(mk_repo "$ENV")"
         WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
         backups="$T/$ENV/backups"
@@ -1679,8 +1693,11 @@ for class in interrupted-add abandoned-wip; do
             printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
         fi
         for pass in 1 2 3; do
+            python_bin=python3
+            if [ "$phase" = replaced-backup ]; then python_bin="$T/bin/replace-backup"; fi
             pass_log="$T/$ENV/reap-$pass.log"
             OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+                BACKUPS="$backups" PYTHON_BIN_OVERRIDE="$python_bin" \
                 REAP_WT_PAYLOAD_STAMP_MAX_BYTES_OVERRIDE=4096 REAP_WT_BACKUP_DIR_OVERRIDE="$backups" REAP_WT_LOG_OVERRIDE="$pass_log" \
                 run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
             pass_report="$(cat "$pass_log")" || exit 1
@@ -1694,6 +1711,11 @@ for class in interrupted-add abandoned-wip; do
                 assert_contains "$pass_report" "REMOVE-SKIP $WT payload exceeds stamp limit or unreadable" "$ENV pass $pass preflight limit"
                 assert_file "$WT/.venv/cache" "$ENV pass $pass ignored payload preserved"
                 assert_nodir "$backups" "$ENV pass $pass no backup directory created"
+            elif [ "$phase" = replaced-backup ]; then
+                replaced="$(cat "$backups/replaced")" || exit 1
+                assert_file "$replaced/feat_4342-tm.patch" "$ENV replacement patch survives"
+                assert_contains "$pass_report" "BACKUP-CLEANUP-FAIL $WT" "$ENV refused replacement"
+                break
             else
                 # Only the shared date bucket may remain, even after repeated passes.
                 retained="$(cd "$backups" && find . ! -type d -o -path './*/*')" || exit 1
