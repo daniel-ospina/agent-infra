@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-144-optimistic-merge.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/144-optimistic-merge"
+    },
+    {
+      "kind": "sha",
+      "value": "eb5f82fe20744e1f3493650dd5a0f6eac8197321"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite/.worktrees/gtm-144-optimistic-merge"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2005,
+  "ended_at": 1798850134,
+  "exit_code": 0,
+  "heartbeat_at": 1798850134,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-gtm-144-optimistic-merge-1798848129-p296920-88b8bd48",
+  "lease_until": 1798886734,
+  "pid": 296920,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1798848129,
+  "state": "DONE",
+  "tag": "gtm-144-optimistic-merge",
+  "worktree": "/home/cmux/gtm-suite/.worktrees/gtm-144-optimistic-merge"
+}
