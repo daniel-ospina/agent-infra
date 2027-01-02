@@ -681,3 +681,9 @@ def test_cli_needs_attribution_after_legacy_delivery(paged, monkeypatch, deliver
         monkeypatch.delenv("T3_MCP_URL")
         reply = dict(threadId=TID, runId="r2", status="completed", reply=result["message"])
         assert verifier.check(TID, reply) == result
+
+
+def test_fleet_completion_digest_suite():
+    suite = CHECK.parents[1] / "tools/fleet/completion_digest.test.py"
+    result = subprocess.run([sys.executable, str(suite)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
