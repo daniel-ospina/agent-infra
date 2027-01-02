@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18065.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/18011-capture-gate-saturation"
+    },
+    {
+      "kind": "sha",
+      "value": "1c6b71ea0d64571820e2c9507f8fe323a8b8cdd8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18065"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2218,
+  "ended_at": 1798858042,
+  "exit_code": 0,
+  "heartbeat_at": 1798858042,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-18065-1798855824-p2450768-e3a2880e",
+  "lease_until": 1798894642,
+  "pid": 2450768,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798855824,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18065",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18065"
+}
