@@ -133,6 +133,42 @@ def test_recorded_table_cannot_be_replaced_same_head(monkeypatch, tmp_path):
         recorded_table(record, "owner/repo", 17500, HEAD)
 
 
+@pytest.mark.parametrize(("kind", "artifact_path", "list_path", "error", "pages", "missing"), [
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", [[]], True),
+    ("review", "pulls/17500/reviews/99", "pulls/17500/reviews", "gh: Not Found (HTTP 404)", [[{"id": 12}]], True),
+    ("review-comment", "pulls/comments/99", "pulls/17500/comments", "gh: Not Found (HTTP 404)", [[]], True),
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", [[], [{"id": 99}]], False),
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Not Found (HTTP 404)", None, False),
+    ("comment", "issues/comments/99", "issues/17500/comments", "gh: Forbidden (HTTP 403)", None, False),
+    ("comment", "issues/comments/99", "issues/17500/comments", "dial tcp: i/o timeout", None, False),
+])
+def test_missing_recorded_artifact_requires_fresh_review(
+    monkeypatch, tmp_path, kind, artifact_path, list_path, error, pages, missing
+):
+    import json
+
+    record = tmp_path / "review.json"
+    record.write_text(json.dumps({
+        "head_sha": HEAD, "verdict": "clean", "repo": "owner/repo", "pr": 17500,
+        "evidence": f"{kind}:99", "closure_proof_sha256": PROOF["proof_digest"]({}),
+    }))
+    subprocess = PROOF["subprocess"]
+
+    def github(command, **kwargs):
+        if command == ["gh", "api", f"repos/owner/repo/{artifact_path}"]:
+            raise subprocess.CalledProcessError(1, command, stderr=error)
+        assert command == ["gh", "api", "--paginate", "--slurp", f"repos/owner/repo/{list_path}?per_page=100"]
+        assert error.endswith("(HTTP 404)")
+        if pages is None:
+            raise subprocess.CalledProcessError(1, command, stderr="gh: Forbidden (HTTP 403)")
+        return json.dumps(pages)
+
+    monkeypatch.setattr(subprocess, "check_output", github)
+    expected = PROOF["ReviewRequired"] if missing else subprocess.CalledProcessError
+    with pytest.raises(expected):
+        PROOF["recorded_table"](record, "owner/repo", 17500, HEAD)
+
+
 @pytest.mark.parametrize("landing", [False, True])
 def test_check_rejects_unlisted_connected_decision(monkeypatch, tmp_path, landing):
     payload = graph_payload()

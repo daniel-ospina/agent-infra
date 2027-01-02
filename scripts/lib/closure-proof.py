@@ -337,8 +337,27 @@ def validate(key, issue, comments, rows, pr_url, head):
 def gh(*args):
     env = {key: val for key, val in os.environ.items() if key != "GH_REPO"}
     output = subprocess.check_output(["gh", *args],
-                                     env=env, timeout=60, text=True)
+                                     env=env, timeout=60, text=True, stderr=subprocess.PIPE)
     return json.loads(output)
+
+
+def recorded_artifact(endpoint, list_endpoint, artifact_id):
+    try:
+        return gh("api", endpoint)
+    except subprocess.CalledProcessError as exc:
+        if not (exc.stderr or "").strip().endswith("(HTTP 404)"):
+            raise
+        # GitHub also returns 404 for inaccessible resources. Verify that the
+        # artifact is absent from the readable PR collection before re-reviewing.
+        pages = gh("api", "--paginate", "--slurp", f"{list_endpoint}?per_page=100")
+        if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
+            raise ValueError("could not verify the recorded closure artifact listing")
+        ids = [artifact["id"] for page in pages for artifact in page]
+        if any(type(identifier) is not int for identifier in ids):
+            raise ValueError("invalid ID in the recorded closure artifact listing")
+        if int(artifact_id) in ids:
+            raise
+        raise ReviewRequired("the recorded closure artifact is missing") from exc
 
 
 def recorded_table(record_file, repo, pr, head):
@@ -355,14 +374,20 @@ def recorded_table(record_file, repo, pr, head):
     ref = record.get("evidence", "")
     endpoint = f"repos/{repo}"
     if match := re.fullmatch(r"comment:(\d+)", ref):
-        artifact = gh("api", f"{endpoint}/issues/comments/{match[1]}")
+        artifact = recorded_artifact(
+            f"{endpoint}/issues/comments/{match[1]}", f"{endpoint}/issues/{pr}/comments", match[1]
+        )
         expected = f"https://api.github.com/{endpoint}/issues/{pr}"
         if artifact.get("issue_url", "").casefold() != expected.casefold():
             raise ValueError("the recorded closure artifact belongs to another PR")
     elif match := re.fullmatch(r"review:(\d+)", ref):
-        artifact = gh("api", f"{endpoint}/pulls/{pr}/reviews/{match[1]}")
+        artifact = recorded_artifact(
+            f"{endpoint}/pulls/{pr}/reviews/{match[1]}", f"{endpoint}/pulls/{pr}/reviews", match[1]
+        )
     elif match := re.fullmatch(r"review-comment:(\d+)", ref):
-        artifact = gh("api", f"{endpoint}/pulls/comments/{match[1]}")
+        artifact = recorded_artifact(
+            f"{endpoint}/pulls/comments/{match[1]}", f"{endpoint}/pulls/{pr}/comments", match[1]
+        )
         expected = f"https://api.github.com/{endpoint}/pulls/{pr}"
         if artifact.get("pull_request_url", "").casefold() != expected.casefold():
             raise ValueError("the recorded closure artifact belongs to another PR")
@@ -499,4 +524,7 @@ if __name__ == "__main__":
         print(f"Fresh closure review required: {exc}", file=sys.stderr)
         sys.exit(5)
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        detail = getattr(exc, "stderr", None)
+        if detail:
+            print(detail.rstrip(), file=sys.stderr)
         sys.exit(f"Closure proof UNVERIFIED: {exc}")
