@@ -1657,7 +1657,7 @@ for phase in capture recheck stage-zero; do
 done
 
 for class in interrupted-add abandoned-wip; do
-    for race in loose .ignored lock isolated interrupt open-fd admin-fd late-file late-admin late-transfer unreadable partial-map; do
+    for race in loose .ignored lock isolated interrupt open-fd admin-fd late-file late-admin late-transfer late-reuse late-write unreadable partial-map; do
         case "$class:$race" in abandoned-wip:lock|abandoned-wip:interrupt) continue ;; esac
         ENV="G4342-$class-$race"; REPO="$(mk_repo "$ENV")"
         WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
@@ -1671,17 +1671,19 @@ for class in interrupted-add abandoned-wip; do
         expected_census=""
         census_phase=post-move
         case "$race" in
-            late-transfer)
+            late-transfer|late-reuse|late-write)
                 [ -d "$forced_proc/$$/fd" ] || continue
                 expected_census=held; census_phase=pre-remove
-                # Pause between enumeration and readlink while the parent moves its writer.
+                [ "$race" != late-write ] || expected_census=""
+                # Consume the ready marker so a retry sees the new table without pausing again.
                 race_reaper="$T/$ENV/reaper"
                 awk '
                     {print}
-                    /for fd in os.listdir\(task \+ "\/fd"\):/ {
-                        print "            if fd == \"9\" and os.path.exists(os.environ[\"INJECTED\"]):"
+                    /for fd in fds_before:/ {
+                        print "            ready = os.environ[\"INJECTED\"] + \".ready\""
+                        print "            if fd == \"9\" and os.path.exists(ready):"
                         print "                import time"
-                        print "                open(proc + \"/transfer\", \"w\").close()"
+                        print "                os.rename(ready, proc + \"/transfer\")"
                         print "                while os.path.exists(proc + \"/transfer\"):"
                         print "                    time.sleep(0.01)"
                     }
@@ -1715,18 +1717,34 @@ for class in interrupted-add abandoned-wip; do
                 exec 9>>"$restored" || exit 1
             fi
             : >"$T/$ENV/injected"
-            if [ "$race" = late-transfer ]; then
-                while [ ! -f "$census/transfer" ] && kill -0 "$reaper_pid" 2>/dev/null; do sleep 0.01; done
-                exec 8>&9 9>&- || exit 1
-                rm "$census/transfer" || exit 1
-            fi
+            case "$race" in
+                late-transfer|late-reuse|late-write)
+                    while [ ! -f "$census/transfer" ] && kill -0 "$reaper_pid" 2>/dev/null; do sleep 0.01; done
+                    case "$race" in
+                        late-transfer) exec 8>&9 9>&- || exit 1 ;;
+                        late-reuse)
+                            exec 8>&9 9>/dev/null || exit 1
+                            assert_eq "$(readlink "$census/$$/fd/8")" "$isolated/base.txt" "$ENV fd 8 holds isolated file" ;;
+                        late-write)
+                            printf 'unique-after-stamp\n' >&9 || exit 1
+                            exec 9>&-
+                            assert_eq "$(cat "$isolated/base.txt")" $'partial\nunique-after-stamp' "$ENV write completed in isolation" ;;
+                    esac
+                    rm "$census/transfer" || exit 1 ;;
+            esac
         fi
         wait "$reaper_pid"; RC=$?
-        if [ "$race" = late-transfer ]; then exec 9>&8 8>&- || exit 1; fi
+        case "$race" in
+            late-transfer|late-reuse)
+                assert_eq "$(readlink "$census/$$/fd/8")" "$restored" "$ENV fd 8 follows restored file"
+                exec 9>&8 8>&- || exit 1 ;;
+        esac
         OUT="$(cat "$T/$ENV/output")"
         # Only the parent holds the descriptor. Append after the reaper returns,
-        # too late for either payload stamp to detect the write.
-        if [ "$race" = late-admin ]; then
+        # too late for any payload stamp to detect the write.
+        if [ "$race" = late-write ]; then
+            assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" $'partial\nunique-after-stamp' "$ENV completed write survives"
+        elif [ "$race" = late-admin ]; then
             printf 'late append\n' >&9 || exit 1
             assert_eq "$(cat "$restored" 2>/dev/null)" "late append" "$ENV late append survives"
         elif [ "$race" = open-fd ] || [ "$census_phase" = pre-remove ]; then
@@ -1751,6 +1769,9 @@ for class in interrupted-add abandoned-wip; do
             assert_contains "$(cat "$T/$ENV/reap.log")" "REMOVE-SKIP $WT $census_phase handle census: $expected_census" "$ENV refusal logged"
         elif [ "$race" = lock ]; then
             assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" reserved "$ENV replacement lock survives"
+        elif [ "$race" = late-write ]; then
+            assert_contains "$OUT" "backup-changed" "$ENV completed write veto"
+            assert_contains "$(cat "$T/$ENV/reap.log")" "REMOVE-SKIP $WT payload changed during final census or unreadable" "$ENV refusal logged"
         else
             assert_contains "$OUT" "backup-changed" "$ENV discrepancy reported"
             assert_eq "$(cat "$WT/$race" 2>/dev/null)" "during verification" "$ENV new file survives"

@@ -6099,9 +6099,22 @@ def scan_process(base):
         if not os.path.isabs(cwd):
             sys.exit(1)
         check(os.fsencode(cwd))
-        for fd in os.listdir(task + "/fd"):
-            # A vanished fd may have been duplicated. Let scan_proc retry the group.
-            check(os.fsencode(os.readlink(task + "/fd/" + fd)))
+        table = task + "/fd"
+        fds_before = set(os.listdir(table))
+        targets = {}
+        for fd in fds_before:
+            target = os.readlink(table + "/" + fd)
+            check(os.fsencode(target))
+            targets[fd] = target
+        # A writer can move to a new slot or replace a slot already checked.
+        fds_after = set(os.listdir(table))
+        if fds_after != fds_before:
+            raise ProcessLookupError()
+        for fd, previous in targets.items():
+            target = os.readlink(table + "/" + fd)
+            check(os.fsencode(target))
+            if target != previous:
+                raise ProcessLookupError()
     with open(base + "/stat", "rb") as f:
         fields = f.read().rpartition(b") ")[2].split()
     if set(os.listdir(tasks)) != tids or len(tids) != int(fields[17]):
@@ -6224,7 +6237,7 @@ print(digest.hexdigest())
 }
 
 remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
-    local path="$1" out rc isolated gd before after census
+    local path="$1" out rc isolated gd before after census final_stamp
     if ! backup_recheck "$path" "$5"; then
         REMOVE_SKIP_VERDICT=backup-changed
         log "REMOVE-SKIP $path backup coverage changed or unreadable"
@@ -6267,6 +6280,10 @@ remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
             REMOVE_SKIP_VERDICT=live-refound
             [ "$census" = held ] || census=unreadable
             log "REMOVE-SKIP $path pre-remove handle census: $census"
+        elif ! final_stamp="$(payload_stamp "$isolated" "$5" "$gd")" ||
+                [ "$before" != "$final_stamp" ] || ! head_recheck "$isolated" "$2" "$3"; then
+            REMOVE_SKIP_VERDICT=backup-changed
+            log "REMOVE-SKIP $path payload changed during final census or unreadable"
         elif run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
                 "$GIT_BIN" -C "$REPO_CANON" worktree remove --force "$isolated"; then
             log "REMOVED-FORCED $path"

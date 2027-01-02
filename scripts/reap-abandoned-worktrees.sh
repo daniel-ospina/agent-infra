@@ -878,15 +878,18 @@ def check_location(base, name):
 def check_task(base, pid):
     check_location(base, "cwd")
     table = os.path.join(base, "fd")
+    own_table = pid == str(os.getpid())
     vanished = False
-    for fd in os.listdir(table):
-        if pid == str(os.getpid()) and fd in pinned:
+    fds_before = set(os.listdir(table))
+    targets = {}
+    for fd in fds_before:
+        if own_table and fd in pinned:
             continue
         try:
             target = os.readlink(os.path.join(table, fd))
         except FileNotFoundError:
             # A worker may have passed the file to another thread before closing it.
-            if pid != str(os.getpid()):
+            if not own_table:
                 vanished = True
                 continue
             # Listing our own table again would reopen the same transient descriptor.
@@ -899,6 +902,18 @@ def check_task(base, pid):
             raise
         if held(target):
             keep("live-fd")
+        targets[fd] = target
+    if not own_table:
+        # Reuse can hide a handoff even when every readlink succeeds.
+        fds_after = set(os.listdir(table))
+        if fds_after != fds_before:
+            return True
+        for fd, previous in targets.items():
+            current = os.readlink(os.path.join(table, fd))
+            if held(current):
+                keep("live-fd")
+            if current != previous:
+                vanished = True
     return vanished
 
 def group_tasks(base, fields):

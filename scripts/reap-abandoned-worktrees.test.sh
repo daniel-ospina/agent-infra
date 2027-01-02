@@ -1331,7 +1331,7 @@ case_task_churn() {
 # Interleave changes with the final census, without relying on process timing.
 case_fd_handoff() {
     local race path pid
-    for race in handoff join churn stable; do
+    for race in handoff join reuse swap churn stable; do
         newfixture "$race" || return 1
         UNDER_TEST="$FB/reaper"
         ln -s "$HERE/lib" "$FB/lib" || return 1
@@ -1358,6 +1358,8 @@ changing = mode == "final" and worker.name in ("13", "14")
 if changing:
     with (Path(proc) / "attempts").open("a") as log:
         log.write("x")
+    if race == "reuse" and not (worker / "fd/9").exists():
+        (worker / "fd/9").symlink_to(Path(root) / "held")
     if race == "handoff" and worker.name == "13":
         replacement = worker.with_name("14")
         worker.rename(replacement)
@@ -1366,7 +1368,10 @@ if changing:
         link.symlink_to(Path(root) / "held")
 """
 before_read = """
-if changing:
+if changing and race == "reuse" and fd == "9" and not (worker / "fd/8").exists():
+    (worker / "fd/9").rename(worker / "fd/8")
+    (worker / "fd/9").symlink_to("/dev/null")
+elif changing and race not in ("reuse", "swap"):
     new = worker.with_name("16")
     if race in ("handoff", "join") and not new.exists():
         (new / "fd").mkdir(parents=True)
@@ -1380,7 +1385,12 @@ if changing:
         (Path(table) / str(int(fd) + 1)).symlink_to("/")
 """
 source = source.replace(start, start + f"\n    race = {sys.argv[2]!r}" + indent(before_task, "    "))
-print(source.replace(read, indent(before_read, " " * 12) + read))
+after_read = """
+if changing and race == "swap":
+    (worker / "fd/7").unlink()
+    (worker / "fd/7").symlink_to(Path(root) / "held")
+"""
+print(source.replace(read, indent(before_read, " " * 12) + read + indent(after_read, " " * 12)))
 PY
         pass "$FB" --include-gitless --apply
         case "$race" in
@@ -1392,6 +1402,15 @@ PY
                     [ -d "$pid/task/14/fd" ] && [ ! -L "$pid/task/14/fd/7" ]
                     case_check "$?" "worker 14 stayed alive after closing fd 7"
                 fi ;;
+            reuse)
+                [ "$OUT_RC" = 0 ] && [ -f "$path/held" ] && [ "$(cat "$FB/proc/attempts")" = xx ] &&
+                    [ "$(readlink "$pid/task/13/fd/8")" = "$path/held" ] &&
+                    [ "$(readlink "$pid/task/13/fd/9")" = /dev/null ] &&
+                    grep -qF 'reason=toctou (live-fd)' <<<"$OUT"
+                case_check "$?" "worker fd 8 protects the checkout after immediate reuse of fd 9" ;;
+            swap)
+                [ "$OUT_RC" = 0 ] && [ -f "$path/held" ] && grep -qF 'reason=toctou (live-fd)' <<<"$OUT"
+                case_check "$?" "a changed target with the same descriptor number protects the checkout" ;;
             churn)
                 [ "$OUT_RC" = 3 ] && [ -f "$path/held" ] && [ "$(cat "$FB/proc/attempts")" = xxx ] &&
                     grep -qF 'reason=toctou (census-unreadable)' <<<"$OUT"
@@ -1723,7 +1742,7 @@ scratch_mutation MUT_MISSING_EXE case_kthreads 's/if kernel_thread:/if kernel_th
 if [ "$(id -u)" != 0 ]; then
     scratch_mutation MUT_PERMISSION case_restricted 's/if permitted(base) \& ~permitted(os.path.join(proc, "self")):/if True:/'
 fi
-scratch_mutation MUT_FD case_holders 's/for fd in os.listdir(table):/for fd in ():/'
+scratch_mutation MUT_FD case_holders 's/for fd in fds_before:/for fd in ():/'
 scratch_mutation MUT_DESCENDANT case_scratch 's/if info.st_mtime_ns > cutoff:/if False:/'
 scratch_mutation MUT_PARTIAL case_unknown 's/if pid not in os.listdir(proc):/if True:/'
 scratch_mutation MUT_RECHECK case_recheck 's/if ! gitless_safe final /if false \&\& ! gitless_safe final /'
