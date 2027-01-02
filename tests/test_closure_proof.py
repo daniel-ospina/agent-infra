@@ -5,7 +5,9 @@ from runpy import run_path
 
 import pytest
 
-PROOF = run_path(str(Path(__file__).resolve().parents[1] / "scripts/lib/closure-proof.py"))
+ROOT = Path(__file__).resolve().parents[1]
+
+PROOF = run_path(str(ROOT / "scripts/lib/closure-proof.py"))
 ISSUE = {
     "body": "### Targets\n- Drain below low-water.\n- [unit] Preserve the report.\n"
     "### Context\n- This bullet is out of scope."
@@ -128,3 +130,154 @@ def test_recorded_table_cannot_be_replaced_same_head(monkeypatch, tmp_path):
     artifact["body"] = table.replace("staging", "production")
     with pytest.raises(ValueError, match="Table has changed"):
         recorded_table(record, "owner/repo", 17500, HEAD)
+
+
+@pytest.mark.parametrize("landing", [False, True])
+def test_check_rejects_unlisted_connected_decision(monkeypatch, tmp_path, landing):
+    payload = graph_payload()
+    payload["goal"]["walk"]["connected"]["events"] = [{
+        "id": "decision-123456789", "eventKind": "decision", "endedAt": "2026-12-31T00:00:00Z",
+        "_from": "123456789-goal", "_to": "decision-123456789", "_relationship": "related",
+    }]
+    with pytest.raises(ValueError, match="graph-decisions"):
+        check_graph(monkeypatch, tmp_path, payload, landing=landing)
+
+
+def test_check_waives_only_the_unavailable_goal_entity(monkeypatch, tmp_path):
+    payload = graph_payload()
+    payload["goal"]["entity"] = None
+    approval = {
+        "id": 123, "author_association": "OWNER",
+        "body": f"Closure override {URL} @ {HEAD} graph-goal: Goal entity unavailable.",
+    }
+    assert check_graph(monkeypatch, tmp_path, payload, approval=approval) == 0
+    payload["workitem"]["entity"]["url"] = "https://github.com/owner/repo/issues/1"
+    with pytest.raises(ValueError, match="exact issue backlink"):
+        check_graph(monkeypatch, tmp_path, payload, approval=approval)
+
+
+def graph_payload():
+    workitem = {"id": "123456789-workitem", "objectKind": "core:WorkItem",
+                "url": "https://github.com/owner/repo/issues/17485"}
+    goal = {"id": "123456789-goal", "objectKind": "core:goal"}
+    edge = {"_from": goal["id"], "_to": workitem["id"], "_relationship": "hasPart"}
+    return {
+        "workitem": {"entity": workitem, "walk": {
+            "entity": workitem, "connected": {"structural": [{**goal, **edge}]}}},
+        "goal": {"entity": goal, "walk": {
+            "entity": goal, "connected": {"structural": [{**workitem, **edge}]}}},
+    }
+
+
+def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False, graph_ids=None):
+    import io
+    import json
+    import sys
+
+    comments = [*COMMENTS, approval] if approval else COMMENTS
+    rows = compliant_rows(comments)
+    for item, identifier in (graph_ids or {}).items():
+        rows[KEY, item][2] = f"source=two-hop-read id={identifier} observed=nonblocking"
+    if approval:
+        rows[KEY, "graph-goal"][1] = "UNVERIFIED"
+    table = "## Closure Proof Table\n" + "\n".join(
+        "| " + " | ".join([issue, item, *values]) + " |"
+        for (issue, item), values in rows.items()
+    )
+    body = tmp_path / "body"
+    body.write_text("Closes #17485\n\n" + table)
+    main = PROOF["main"]
+    monkeypatch.setitem(main.__globals__, "gh", lambda *args: [comments] if "--paginate" in args else ISSUE)
+    monkeypatch.setenv("TORTOISE_GRAPH_EP", "https://unused.test/mcp/")
+    monkeypatch.setenv("TORTOISE_GRAPH_KEY", "fixture")
+    client = run_path(str(ROOT / "scripts/tortoise_graph_client.py"))["main"]
+
+    def graph_tool(name, args, **kwargs):
+        field = "entity" if name in {"tortoise_get", "tortoise_get_entity"} else "walk"
+        identifier = next(args[key] for key in ("id_or_url", "node_id_or_query", "id", "node_id") if key in args)
+        role = identifier.rsplit("-", 1)[-1]
+        value = payload[role][field]
+        if value is None:
+            raise SystemExit(4)
+        return json.dumps(value)
+
+    monkeypatch.setitem(client.__globals__, "tool", graph_tool)
+    monkeypatch.setitem(client.__globals__, "_configure_route", lambda: None)
+
+    def closure_command(command, **kwargs):
+        from contextlib import redirect_stdout
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            try:
+                status = client(command[2:])
+            except SystemExit as exc:
+                status = exc.code
+        if status:
+            raise PROOF["subprocess"].CalledProcessError(status, command)
+        return output.getvalue()
+
+    monkeypatch.setattr(PROOF["subprocess"], "check_output", closure_command)
+    argv = ["closure-proof.py", "check", "--repo", "owner/repo", "--pr", "17500",
+            "--head", HEAD, "--body-file", str(body)]
+    if landing:
+        argv += ["--pr-body-proof", "--record", "review.json"]
+        monkeypatch.setitem(main.__globals__, "recorded_table", lambda *args: rows.copy())
+    else:
+        argv += ["--read-graph"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(table))
+    return main()
+
+
+def test_landing_refuses_unreadable_walk(monkeypatch, tmp_path):
+    payload = graph_payload()
+    assert check_graph(monkeypatch, tmp_path, payload, landing=True) == 0
+    payload["goal"]["walk"]["truncated"] = True
+    with pytest.raises(ValueError, match="graph UNVERIFIED"):
+        check_graph(monkeypatch, tmp_path, payload, landing=True)
+
+
+@pytest.mark.parametrize("defect", ["unrelated-root-edge", "live-capability-dependency"])
+def test_landing_refuses_unproven_graph_relationships(monkeypatch, tmp_path, defect):
+    payload = graph_payload()
+    neighbors = payload["workitem"]["walk"]["connected"]["structural"]
+    if defect == "unrelated-root-edge":
+        neighbors[0]["_relationship"] = "references"
+        error = "WorkItem-to-Goal relationship missing"
+    else:
+        neighbors.append({
+            "id": "capability-123456789", "objectKind": "core:Capability", "status": "live",
+            "_relationship": "dependsOn", "_from": "123456789-workitem", "_to": "capability-123456789",
+        })
+        error = "graph-gaps UNRESOLVED"
+    with pytest.raises(ValueError, match=error):
+        check_graph(monkeypatch, tmp_path, payload, landing=True)
+
+
+def test_landing_does_not_require_completion_of_a_dependent(monkeypatch, tmp_path):
+    payload = graph_payload()
+    payload["workitem"]["walk"]["connected"]["structural"].append({
+        "id": "following-123456789", "objectKind": "core:Capability", "status": "live",
+        "_relationship": "dependsOn", "_from": "following-123456789", "_to": "123456789-workitem",
+    })
+    assert check_graph(monkeypatch, tmp_path, payload, landing=True,
+                       graph_ids={"graph-gaps": "following-123456789"}) == 0
+
+
+def test_landing_refuses_goal_walk_without_the_parent_edge(monkeypatch, tmp_path):
+    payload = graph_payload()
+    payload["goal"]["walk"]["connected"]["structural"].clear()
+    with pytest.raises(ValueError, match="WorkItem-to-Goal relationship missing"):
+        check_graph(monkeypatch, tmp_path, payload, landing=True)
+
+
+def test_landing_refuses_a_blocked_child_even_if_listed(monkeypatch, tmp_path):
+    payload = graph_payload()
+    payload["workitem"]["walk"]["connected"]["structural"].append({
+        "id": "child-123456789", "objectKind": "core:WorkItem", "status": "blocked",
+        "_relationship": "hasPart", "_from": "123456789-workitem", "_to": "child-123456789",
+    })
+    with pytest.raises(ValueError, match="graph-children UNRESOLVED"):
+        check_graph(monkeypatch, tmp_path, payload, landing=True,
+                    graph_ids={"graph-children": "child-123456789"})

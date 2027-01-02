@@ -116,40 +116,123 @@ def approved(comments, pr_url, head, item):
     )
 
 
+def graph_ids(evidence):
+    return set(re.findall(r"\bid=([\w-]{12,})\b", evidence))
+
+
 def graph_read_errors(key, rows, comments, pr_url, head):
-    graph_items = [f"graph-{item}" for item in GRAPH]
     overridden = {
-        item for item in graph_items
+        item for item in (f"graph-{name}" for name in GRAPH)
         if rows[key, item][1] == "UNVERIFIED" and approved(comments, pr_url, head, item)
     }
-    if len(overridden) == len(graph_items):
-        return []
-    roots = [re.findall(r"\bid=([\w-]{12,})\b", rows[key, item][2])
-             for item in ("graph-workitem", "graph-goal")]
+    roots = [graph_ids(rows[key, f"graph-{role}"][2]) for role in ("workitem", "goal")]
     if any(len(ids) != 1 for ids in roots) or roots[0] == roots[1]:
         return ["graph roots UNVERIFIED: require distinct WorkItem and Goal IDs"]
+    workitem_id, goal_id = (next(iter(ids)) for ids in roots)
     command = Path(__file__).resolve().parents[1] / "tortoise-graph.sh"
     repo, number = key.rsplit("#", 1)
     issue_url = f"https://github.com/{repo}/issues/{number}"
+    errors = []
+    waive_args = [
+        f"--waive-{role}-entity" for role in ("workitem", "goal")
+        if f"graph-{role}" in overridden
+    ]
     try:
         payload = json.loads(subprocess.check_output(
-            ["bash", str(command), "closure-read", roots[0][0], roots[1][0]],
+            ["bash", str(command), "closure-read", *waive_args, workitem_id, goal_id],
             stderr=subprocess.DEVNULL, timeout=120, text=True,
         ))
-        workitem = payload["workitem"]
-        entity = workitem["entity"]
-        if entity["id"] != roots[0][0] or not any(
-            re.search(re.escape(issue_url) + r"(?![A-Za-z0-9_/])", str(entity.get(field, "")), re.IGNORECASE)
-            for field in ("url", "sourceUrl", "description")
+        connected = {}
+        for role, node_id, kind in (
+            ("workitem", workitem_id, "core:WorkItem"), ("goal", goal_id, "core:goal")
         ):
-            return ["graph UNVERIFIED: WorkItem is missing the exact issue backlink"]
-        neighbors = (node for group in workitem["walk"]["connected"].values() for node in group)
-        if not any({node.get("_from"), node.get("_to")} == {roots[0][0], roots[1][0]}
-                   for node in neighbors):
-            return ["graph UNVERIFIED: WorkItem-to-Goal relationship missing"]
+            result = payload[role]
+            entity = result["entity"]
+            item = f"graph-{role}"
+            if entity is None:
+                if item not in overridden:
+                    errors.append(f"{item} UNVERIFIED: entity lookup unavailable")
+            elif entity.get("id") != node_id or entity.get("objectKind") != kind:
+                errors.append(f"{item} UNVERIFIED: unexpected root identity")
+            walk = result["walk"]
+            walked_root = walk["entity"]
+            if (walked_root["id"] != node_id or walked_root.get("objectKind", kind) != kind
+                    or walk.get("degraded") or walk.get("truncated")
+                    or not isinstance(walk["connected"], dict) or not walk["connected"]):
+                raise ValueError("incomplete walk")
+            if role == "workitem":
+                backlink_root = entity if entity is not None else walked_root
+                backlink_fields = ("url", "sourceUrl", "description")
+                if (entity is not None or any(backlink_root.get(field) for field in backlink_fields)) and not any(
+                    re.search(re.escape(issue_url) + r"(?![A-Za-z0-9_/])",
+                              str(backlink_root.get(field, "")), re.IGNORECASE)
+                    for field in backlink_fields
+                ):
+                    errors.append("graph-workitem UNVERIFIED: WorkItem is missing the exact issue backlink")
+            for group in walk["connected"].values():
+                if not isinstance(group, list):
+                    raise ValueError("invalid neighbor group")
+            connected[role] = [node for group in walk["connected"].values() for node in group]
+
+        if not all(any(
+            (node.get("_from"), node.get("_to")) == (goal_id, workitem_id)
+            and str(node.get("_relationship", "")).casefold() == "haspart"
+            for node in neighbors
+        ) for neighbors in connected.values()):
+            errors.append("graph UNVERIFIED: WorkItem-to-Goal relationship missing")
+
+        observed = {item: set() for item in ("siblings", "children", "decisions", "gaps")}
+        neighbors = connected["workitem"] + connected["goal"]
+        decisions = {node["id"] for node in neighbors if node.get("eventKind") == "decision"}
+        for node in neighbors:
+            node_id = node["id"]
+            if not isinstance(node_id, str) or not node_id:
+                raise ValueError("missing neighbor identity")
+            if node_id in {workitem_id, goal_id}:
+                continue
+            endpoints = {node["_from"], node["_to"]}
+            relationship = node["_relationship"].casefold()
+            if not relationship or node_id not in endpoints or not all(
+                isinstance(endpoint, str) and endpoint for endpoint in endpoints
+            ):
+                raise ValueError("incomplete neighbor relationship")
+            categories = []
+            if (node.get("objectKind") == "core:WorkItem" and relationship == "haspart"
+                    and node["_to"] == node_id):
+                if node["_from"] == goal_id:
+                    categories.append("siblings")
+                if node["_from"] == workitem_id:
+                    categories.append("children")
+            if node_id in decisions or (relationship == "selectedin" and decisions & endpoints):
+                categories.append("decisions")
+            gap = (str(node.get("pointKind", "")).casefold().rsplit(":", 1)[-1] in {"gap", "nand"}
+                   or relationship in {"nand", "mutuallyexclusive", "refutes"})
+            dependency = relationship == "dependson" and node["_from"] in {workitem_id, goal_id}
+            if gap or relationship in {"coherence", "dependson"}:
+                categories.append("gaps")
+            for category in categories:
+                observed[category].add(node_id)
+                status = str(node.get("status", "")).casefold()
+                terminal = status in {"resolved", "closed", "retracted", "deprecated", "superseded"}
+                if not terminal and (
+                    gap
+                    or (node_id in decisions and not node.get("endedAt"))
+                    or (dependency and status not in {"completed", "done"})
+                    or (category == "children" and status in {"blocked", "unresolved", "open"})
+                ):
+                    errors.append(f"graph-{category} UNRESOLVED: {node_id}")
+        for category, ids in observed.items():
+            item = f"graph-{category}"
+            evidence = rows[key, item][2]
+            if item not in overridden and (graph_ids(evidence) != ids or (
+                not ids and not re.search(r"\bobserved=none(?:\s|$)", evidence)
+            )):
+                errors.append(f"{item} UNVERIFIED: current connected IDs differ from the proof")
+            if item in overridden and ids:
+                errors.append(f"{item} UNVERIFIED: current connected IDs require a disposition")
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         return ["graph UNVERIFIED: read-only WorkItem/Goal lookup did not establish complete connected data"]
-    return []
+    return list(dict.fromkeys(errors))
 
 
 def validate(key, issue, comments, rows, pr_url, head):
@@ -191,9 +274,10 @@ def validate(key, issue, comments, rows, pr_url, head):
                     rf"^\s*[-*]\s+\*\*{label}:\*\*\s+`?([\w-]+)",
                     issue.get("body") or "", re.MULTILINE,
                 )
-                measured_ids = set(re.findall(r"id=([\w-]{12,})\b", evidence))
+                measured_ids = graph_ids(evidence)
                 if len(measured_ids) != 1 or (canonical and set(canonical) != measured_ids):
-                    allowed = set()
+                    errors.append(f"{item} requires its canonical graph ID")
+                    continue
         else:
             allowed = {"PROVEN_E2E"}
             if kind == "unit" and expected[item].lstrip().startswith("[unit]"):
@@ -328,13 +412,14 @@ def main():
             pr_url = f"https://github.com/{args.repo}/pull/{args.pr}"
             proof_rows = {row: values for row, values in rows.items() if row[0] == key}
             failures = validate(key, issue, comments, rows, pr_url, args.head)
-            if args.read_graph and not failures:
+            if args.read_graph and args.record is None and not failures:
                 failures = graph_read_errors(key, proof_rows, comments, pr_url, args.head)
             if reviewed is not None:
-                review_errors.extend(
-                    f"{key}: {error}"
-                    for error in validate(key, issue, comments, reviewed, pr_url, args.head)
-                )
+                reviewed_rows = {row: values for row, values in reviewed.items() if row[0] == key}
+                recorded_failures = validate(key, issue, comments, reviewed, pr_url, args.head)
+                review_errors.extend(f"{key}: {error}" for error in recorded_failures)
+                if not failures and not recorded_failures:
+                    failures = graph_read_errors(key, reviewed_rows, comments, pr_url, args.head)
             errors.extend(f"{key}: {error}" for error in failures)
     if rows:
         errors.append("unexpected Closure Proof Table rows")

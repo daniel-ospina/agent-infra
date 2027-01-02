@@ -818,28 +818,40 @@ def main(argv):
     verb, rest = argv[0], argv[1:]
 
     if verb == "closure-read":
+        waived_entities = set()
+        while rest and rest[0] in {"--waive-workitem-entity", "--waive-goal-entity"}:
+            waived_entities.add(rest[0].removeprefix("--waive-").removesuffix("-entity"))
+            rest = rest[1:]
         if len(rest) not in (2, 3):
-            sys.stderr.write("usage: tortoise-graph.sh closure-read <workitem> <goal> [<graph>]\n")
+            sys.stderr.write("usage: tortoise-graph.sh closure-read [--waive-workitem-entity] "
+                             "[--waive-goal-entity] <workitem> <goal> [<graph>]\n")
             return 2
         graph = {"graph": rest[2]} if len(rest) == 3 else {}
         result = {}
         for role, node_id in zip(("workitem", "goal"), rest[:2]):
-            entity = json.loads(tool("tortoise_get_entity", {"id": node_id, **graph},
-                                     allow_empty=False))
+            try:
+                entity = json.loads(tool("tortoise_get", {"id_or_url": node_id, **graph},
+                                         allow_empty=False))
+            except (SystemExit, ValueError) as exc:
+                if role not in waived_entities or (isinstance(exc, SystemExit) and exc.code != 4):
+                    raise
+                entity = None
             if isinstance(entity, dict) and isinstance(entity.get("node"), dict):
                 entity = entity["node"]
             expected_kind = {"workitem": "core:WorkItem", "goal": "core:goal"}[role]
-            if (not isinstance(entity, dict) or not entity.get("id")
-                    or entity.get("objectKind") != expected_kind):
+            if (entity is not None or role not in waived_entities) and (
+                not isinstance(entity, dict) or not entity.get("id")
+                or entity.get("objectKind") != expected_kind
+            ):
                 sys.stderr.write(f"Closure graph UNVERIFIED: missing unique {role} identity\n")
                 return 4
-            resolved = entity["id"]
-            walk = json.loads(tool("tortoise_explore_connections",
-                                   {"node_id": resolved, "hops": 2,
-                                    "include_content": True, **graph}, allow_empty=False))
+            resolved = entity["id"] if entity is not None else node_id
+            walk = json.loads(tool("tortoise_explore",
+                                   {"node_id_or_query": resolved, "hops": 2,
+                                    "include_content": False, **graph}, allow_empty=False))
             if (not isinstance(walk, dict) or not isinstance(walk.get("entity"), dict)
                     or walk["entity"].get("id") != resolved
-                    or not isinstance(walk.get("connected"), dict)
+                    or not isinstance(walk.get("connected"), dict) or not walk["connected"]
                     or walk.get("degraded") or walk.get("truncated")):
                 sys.stderr.write(f"Closure graph UNVERIFIED: incomplete {role} walk\n")
                 return 4

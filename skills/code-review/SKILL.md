@@ -2074,20 +2074,23 @@ review. Use lowercase `owner/repo#number` and the inventory item IDs.
   each related entity. Empty roots, unavailable, ambiguous, degraded and
   truncated reads are `UNVERIFIED`. A known blocker is `UNRESOLVED`. The
   review runner and recorder repeat the read-only root lookup through the
-  cell's configured Tortoise graph. The reviewer judges the relationships
-  and dispositions in its response.
+  cell's configured Tortoise graph. List the IDs observed in each connected
+  category, including selected options for governing decisions. The reviewer
+  judges the relationships and dispositions in its response.
 
 Keep known gaps open with `Refs #N` and a linked follow-up issue. A repository
 owner can approve a genuinely unmeasurable item by posting a top-level line on
 the closing issue in the form
 `Closure override https://github.com/OWNER/REPO/pull/PR @ FULL_HEAD ITEM: specific reason`.
 The override is scoped to that issue, item, and revision. Run the inventory
-again after the owner comment. A known unresolved cause cannot be waived by
-this mechanism.
+again after the owner comment. For an unavailable root entity lookup, keep
+its independently established ID in the waived row. Both connected walks
+and the WorkItem-to-Goal relationship still require verification. A known
+unresolved cause cannot be waived by this mechanism.
 
 The agent-infra pipeline compliance check, harness merge worker, and admin
-merge rail validate against current issue scope. The merge paths also verify
-the table from the recorded review artifact. The integration contract for Tortoise's `pr-partial-close` arm is to invoke the
+merge rail validate against current issue scope. The merge paths verify
+the recorded review table against fresh connected graph reads before landing. The integration contract for Tortoise's `pr-partial-close` arm is to invoke the
 same validator with `check --pr-body-proof --repo OWNER/REPO --pr PR --head SHA`
 from a trusted revision and propagate its exit status. The author supplies the
 initial proof table in the PR body. The fresh reviewer checks the underlying
