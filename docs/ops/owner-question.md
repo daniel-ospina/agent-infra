@@ -374,3 +374,20 @@ trivial, process, opaque, routine, product-strategy, deep-tech, and revisit cate
   standalone letters (`A`, `B: note`, `Option A`), standalone numbers (`1`, `2`), and `Approve criteria`
   to canonical option labels while passing prose (`"Actually wait"`, `"All cells"`) and out-of-range
   values through verbatim. Multi-open disambiguation remains unchanged.
+
+## Daily synthetic E2E canary (`#5170`)
+
+`tools/fleet/owner_question_canary.py` (scheduled daily at 08:15 via
+`templates/launchd/com.eldato.owner-question-canary.plist`) verifies the owner-question pipeline
+without sending real alerts or modifying live receipts:
+
+- `--synthetic-only`: isolated temp-dir E2E checks covering `triage` → phone-first `submit_brief`
+  (`#5164`/`#5168`), watcher origin-visible skip/settling grace/webhook/`rc=124` reconcile/structured
+  reply/last-open unpin (`#5084`/`#5169`), and Codex + Antigravity Stop hooks with spilled outputs
+  and telemetry heartbeats (`#5094`/`#5170`).
+- `--live-only`: read-only checks of `owner_question_watch.py health --json`, both provider hooks'
+  `install --check --json` (offline Codex `all_trusted=false` is informational), and
+  `t3 environment list --json` against `--expected-cells` (default `pi-cell-1..5`; empty disables).
+- Writes atomic `0600` metadata to `~/.pi/agent/state/owner-question-canary.json` and a capped
+  rolling `0600` log to `~/.pi/agent/state/owner-question-canary.log` (`--no-state` disables writes).
+- Exit codes: `0` all requested checks pass, `1` concrete check failure, `3` unmeasured/timeout.
