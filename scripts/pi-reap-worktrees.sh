@@ -4172,7 +4172,7 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
         printf 'branch=%s\nsha=%s\nreason=%s\ncommits_ahead=%s\ntracked_changes=%s\nuntracked_entries=%s\npatch=%s\nindex_patch=%s\ntarball=%s\n' \
             "$br" "$sha" "$why" "$ahead" "$nt" "$nu" "$patch" "$dir/$slug.index.patch" "$([ "$nu" -gt 0 ] && printf '%s' "$tarf" || printf 'none')"
         printf 'created=%s\n' "$("$DATE_BIN" -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
-    } >"$dir/$slug.manifest" 2>/dev/null || { rm -f "$out" "$listf"; return 1; }
+    } >"$dir/$slug.manifest.pending" 2>/dev/null || { rm -f "$out" "$listf"; return 1; }
     log "BACKUP captured $path (tracked=$nt untracked=$nu ahead=$ahead)"
     rm -f "$out" "$listf"
     return 0
@@ -4196,7 +4196,7 @@ day_fd = os.open(day, flags, dir_fd=os.open(root, os.O_RDONLY | os.O_DIRECTORY))
 fd = os.open(private, flags, dir_fd=day_fd)
 if not os.path.samestat(os.fstat(7), os.fstat(fd)):
     sys.exit(1)
-for suffix in (".patch", ".index.patch", ".commits.patch", ".untracked.tar.gz", ".manifest"):
+for suffix in (".patch", ".index.patch", ".commits.patch", ".untracked.tar.gz", ".manifest.pending"):
     try:
         os.unlink(slug + suffix, dir_fd=fd)
     except FileNotFoundError:
@@ -4207,14 +4207,96 @@ os.rmdir(private, dir_fd=day_fd)
 ' "$REAP_WT_BACKUP_DIR" "$1" 2>/dev/null
 }
 
+# Compare complete recovery sets, including staged and commit patches. The
+# manifest records its own paths and timestamp, which differ between captures.
+# Only published manifests qualify, so overlapping captures cannot discard each other.
+equivalent_backup() {
+    tb_timeout "$REAP_WT_CWD_TIMEOUT" "$PYTHON_BIN" -I -c '
+import filecmp, gzip, os, re, sys
+from pathlib import Path
+
+root, fresh = map(Path, sys.argv[1:])
+slug = fresh.name
+
+def manifest(prefix, suffix=".manifest"):
+    rows = Path(str(prefix) + suffix).read_bytes().splitlines()
+    paths = (
+        (b"patch", ".patch"),
+        (b"index_patch", ".index.patch"),
+        (b"tarball", ".untracked.tar.gz"),
+    )
+    if len(rows) != 10 or not rows[9].startswith(b"created="):
+        raise ValueError("invalid manifest")
+    for row, (key, extension) in zip(rows[6:9], paths):
+        recorded_key, separator, value = row.partition(b"=")
+        expected = os.fsencode(str(prefix) + extension)
+        if key == b"tarball" and not os.path.exists(expected):
+            expected = b"none"
+        if expected != b"none":
+            value, expected = os.path.realpath(value), os.path.realpath(expected)
+        if recorded_key != key or not separator or value != expected:
+            raise ValueError("invalid manifest path")
+    return rows[:6]
+
+def same_archive(a, b):
+    with gzip.open(a, "rb") as left, gzip.open(b, "rb") as right:
+        while True:
+            chunk = left.read(65536)
+            if chunk != right.read(65536):
+                return False
+            if not chunk:
+                return True
+
+suffixes = (".patch", ".index.patch", ".commits.patch", ".untracked.tar.gz")
+fresh_manifest = manifest(fresh, ".manifest.pending")
+for day in root.iterdir():
+    if day.is_symlink() or not day.is_dir() or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}|undated", day.name):
+        continue
+    try:
+        directories = list(day.iterdir())
+    except OSError:
+        continue
+    for directory in directories:
+        if not re.fullmatch(re.escape(slug) + r"\..{6}", directory.name):
+            continue
+        if directory == fresh.parent or directory.is_symlink() or not directory.is_dir():
+            continue
+        prior = directory / slug
+        try:
+            pairs = [(Path(str(prior) + suffix), Path(str(fresh) + suffix)) for suffix in suffixes]
+            if any(a.is_symlink() or (a.exists() and not a.is_file()) or a.exists() != b.exists()
+                   for a, b in pairs) or Path(str(prior) + ".manifest").is_symlink() or manifest(prior) != fresh_manifest:
+                continue
+            if all(not b.exists() or (same_archive(a, b) if b.name.endswith(".tar.gz")
+                                      else filecmp.cmp(a, b, shallow=False))
+                   for a, b in pairs):
+                print(prior)
+                sys.exit(0)
+        except (OSError, ValueError, EOFError):
+            continue
+sys.exit(1)
+' "$REAP_WT_BACKUP_DIR" "$1" 2>/dev/null
+}
+
 # Keep descriptor 7 local to this subshell. Only publish a usable prefix.
 stampable_backup() (
-    local p="$1" _gd="$5" _bk="" rc=0
+    local p="$1" _gd="$5" _bk="" prior rc=0
     if ! backup_before_removal "$p" "$2" "$3" "$4"; then
         rc=1
     elif ! payload_stamp "$p" "$_bk" "$_gd" >/dev/null; then
         rc=2
     else
+        if prior="$(equivalent_backup "$_bk")" && [ -n "$prior" ] &&
+                payload_stamp "$p" "$prior" "$_gd" >/dev/null; then
+            discard_unstampable_backup "$_bk" || {
+                log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
+                return 1
+            }
+            _bk="$prior"
+        elif ! mv "$_bk.manifest.pending" "$_bk.manifest"; then
+            discard_unstampable_backup "$_bk" || log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
+            return 1
+        fi
         printf '%s\n' "$_bk"
         return 0
     fi

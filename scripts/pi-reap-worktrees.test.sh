@@ -1853,7 +1853,8 @@ for class in interrupted-add abandoned-wip; do
                 printf '1000-2000 rw-s 0000 08:01 7\n' >"$census/$$/maps" || exit 1 ;;
         esac
         REAPER="$race_reaper" REAP_WT_PROC_ROOT="$census" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
-            GIT_BIN_OVERRIDE="$T/bin/git-during-verify" INJECTED="$T/$ENV/injected" MOVING_WT="$WT" RACE_KIND="$race" \
+            REAP_WT_BACKUP_DIR_OVERRIDE="$T/$ENV/backups" GIT_BIN_OVERRIDE="$T/bin/git-during-verify" \
+            INJECTED="$T/$ENV/injected" MOVING_WT="$WT" RACE_KIND="$race" \
             run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 8>&- 9>&- >"$T/$ENV/output" 2>&1 &
         reaper_pid=$!
         if [ "$census_phase" = pre-remove ]; then
@@ -1959,6 +1960,20 @@ with open(path, "r+b") as f, mmap.mmap(f.fileno(), 0, flags=mmap.MAP_SHARED,
         else
             assert_contains "$OUT" "backup-changed" "$ENV discrepancy reported"
             assert_eq "$(cat "$WT/$race" 2>/dev/null)" "during verification" "$ENV new file survives"
+        fi
+        if [ "$race" = unreadable ]; then
+            manifest="$(find "$T/$ENV/backups" -type f -name '*.manifest')" || exit 1
+            assert_file "$manifest" "$ENV first verified recovery copy retained"
+            retained_before="$(find "$T/$ENV/backups" -type f)" || exit 1
+            ln -s "$T/$ENV/backups" "$T/$ENV/backup-alias" || exit 1
+            OUT="$(REAP_WT_PROC_ROOT="$census" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+                REAP_WT_BACKUP_DIR_OVERRIDE="$T/$ENV/backup-alias" \
+                run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+            assert_eq "$RC" 0 "$ENV repeated veto is a safe skip"
+            assert_contains "$OUT" "(live-refound)" "$ENV repeated census still vetoes removal"
+            assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" partial "$ENV repeated veto preserves checkout bytes"
+            retained_after="$(find "$T/$ENV/backups" -type f)" || exit 1
+            assert_eq "$retained_after" "$retained_before" "$ENV repeated veto retains only the original recovery copy"
         fi
         if [ "$class" = interrupted-add ] && [ "$race" != lock ]; then
             assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" initializing "$ENV stale marker restored"
