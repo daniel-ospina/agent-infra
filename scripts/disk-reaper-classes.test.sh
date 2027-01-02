@@ -99,6 +99,8 @@ unset RUNNER_ROOT RUNNER_TEMP RUNNER_WORKSPACE GITHUB_WORKSPACE LP_PROC_ROOT REA
 mkdir -p "$T/rw/gh-runner-fixture/_work"
 DISK_REAPER_RUNNER_GLOBS="$T/rw/gh-runner*/_work"
 export DISK_REAPER_RUNNER_GLOBS
+export REAP_TMP_ROOT="$T/tmp-root"
+mkdir -p "$REAP_TMP_ROOT"
 
 # ── fixtures ────────────────────────────────────────────────────────────────────────────────────
 # newbase <letter> — a UNIQUE fixture dir per invocation. Every case runs TWICE (real + mutant) and a
@@ -1118,6 +1120,78 @@ if apply_mutation "$AW_OWNER" "$T/mut-r/reap-abandoned-worktrees.sh" "$MUT_R"; t
     expect_fail "R mutation: dropping the rc-4 exit makes a real removal failure read ok — case R must go RED" case_r "$T/mut-r/reap-abandoned-worktrees.sh" "$REAPER"
 else
     bad "R mutation could not be applied — the worktree rc-4 mapping is not being checked"
+fi
+
+# Scratch counts come from one complete ledger. Only a removal earns a df gain.
+case_scratch() {
+    local pass="$1" base out rc record failure
+    base="$(newbase scratch)"
+    record="$base/state/disk-reaper.status"
+    cat >"$base/owner" <<'STUB'
+case "$1" in
+    --apply) r=1; w=0; rc=0 ;;
+    --dry-run) r=0; w=8; rc=5 ;;
+    *) exit 2 ;;
+esac
+printf 'reap-tmp-scratch: SUMMARY class=tmp-scratch mode=%s census=ok candidates=1 reaped=%s kept=2 unmeasurable=0 failed=0 would_free_mb=%s\n' "${1#--}" "$r" "$w"
+exit "$rc"
+STUB
+    cat >"$base/df" <<'DF'
+#!/bin/sh
+[ "$2" = "$REAP_TMP_ROOT" ] || exit 1
+if [ -f "$0.before" ]; then kb=7168; else touch "$0.before"; kb=1024; fi
+printf 'header\nfixture 20000 0 %s 0%% /\n' "$kb"
+DF
+    chmod +x "$base/df"
+    export DISK_REAPER_STATE_DIR="$base/state" TMP_SCRATCH_REAPER="$base/owner" DF_BIN="$base/df"
+    out="$(bash "$pass" --apply --only tmp-scratch 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && grep -q '^freed_mb=6$' "$record" &&
+        grep -q '^freed_mb_total=6$' "$record" && grep -q '^freed_mb_tmp_scratch=6$' "$record" &&
+        grep -q '^reaped_tmp_scratch=1$' "$record" && grep -q '^candidates_tmp_scratch=1$' "$record"
+    case_check "$?" "scratch removal credits the observed 6MB delta on its own filesystem (rc=$rc)"
+    out="$(bash "$pass" --dry-run --only tmp-scratch 2>&1)"; rc=$?
+    [ "$rc" = 5 ] && grep -q '^would_free_mb_tmp_scratch=8$' "$record" && grep -q '^freed_mb=0$' "$record"
+    case_check "$?" "scratch dry run reports work and no removal (rc=$rc)"
+    out="$(bash "$pass" --print-status 2>&1)"
+    grep -q '^verdict_tmp_scratch=over-bound$' <<<"$out" && grep -q '^reaped_tmp_scratch=0$' <<<"$out"
+    case_check "$?" "status reader exposes scratch verdict and tally"
+    rm -f "$base/df.before"
+    cat >"$base/owner" <<'STUB'
+echo "reap-tmp-scratch: SUMMARY class=tmp-scratch mode=apply census=ok candidates=0 reaped=0 kept=1 unmeasurable=0 failed=0 would_free_mb=0"
+STUB
+    out="$(bash "$pass" --apply --only tmp-scratch 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && grep -q 'df_raw=6MB' <<<"$out" && grep -q '^freed_mb_tmp_scratch=0$' "$record"
+    case_check "$?" "a concurrent 6MB gain earns no credit when no scratch was removed"
+    cat >"$base/owner" <<'STUB'
+echo "reap-tmp-scratch: SUMMARY class=tmp-scratch mode=dry-run census=ok candidates=0 reaped=0 kept=0 unmeasurable=0 failed=0 would_free_mb=8"
+STUB
+    out="$(bash "$pass" --dry-run --only tmp-scratch 2>&1)"; rc=$?
+    [ "$rc" = 3 ] && grep -q '^would_free_mb_tmp_scratch=?$' "$record" &&
+        grep -q 'pass end .*would_free_du=unmeasured' <<<"$out"
+    case_check "$?" "scratch cannot claim reclaimable space without candidates (rc=$rc)"
+    for failure in missing silent malformed; do
+        case "$failure" in
+            missing) rm "$base/owner" ;;
+            silent) echo 'exit 0' >"$base/owner" ;;
+            malformed) echo 'echo "reap-tmp-scratch: SUMMARY class=tmp-scratch mode=apply census=ok candidates=x"' >"$base/owner" ;;
+        esac
+        out="$(bash "$pass" --apply --only tmp-scratch 2>&1)"; rc=$?
+        [ "$rc" = 3 ] && grep -q '^candidates_tmp_scratch=?$' "$record" &&
+            grep -q '^freed_mb_total=unmeasured$' "$record" && grep -q 'pass end .*candidates=?' <<<"$out"
+        case_check "$?" "scratch $failure owner cannot report success or a measured zero (rc=$rc)"
+    done
+    return $((CASE_FAIL > 0))
+}
+expect_pass "scratch accounting" case_scratch "$REAPER"
+if apply_mutation "$REAPER" "$T/mut-headline/pass.sh" '/freed_mb=%s.*TOTAL/s/"$TOTAL"/0/'; then
+    expect_fail "losing only the headline scratch credit breaks accounting" case_scratch "$T/mut-headline/pass.sh"
+else
+    bad "headline scratch mutation could not be applied"
+fi
+if apply_mutation "$REAPER" "$T/mut-tmp/pass.sh" '/^want_class tmp-scratch /d'; then
+    expect_fail "removing the scratch arm breaks its contract" case_scratch "$T/mut-tmp/pass.sh"
+else
+    bad "scratch mutation could not be applied"
 fi
 
 echo

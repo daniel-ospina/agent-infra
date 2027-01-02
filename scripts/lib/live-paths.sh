@@ -107,20 +107,121 @@ _lp_emit_relarg() {
     return 0
 }
 
-lp_census() { # <dir>
-    local dir="${1:-}" out probe proc="${LP_PROC_ROOT:-/proc}" rows pids
-    [ -n "$dir" ] || return 1
+# Scratch uses a pipe even on a full disk. Keep the file-backed TSV API
+# separate: neither ls -l nor TSV can represent arbitrary link targets.
+_lp_full_argv() {
+    local proc="$1"
+    if [ ! -d "$proc" ]; then
+        # Preserve lsof's NUL fields and ps's final newline. ps is a PID
+        # census only: its spaces cannot distinguish argv from embedded text.
+        printf 'portable\0' || return 1
+        if [ -z "${LP_LSOF_PROBE:-}" ] && [ "$EUID" != 0 ] && [ -x /usr/sbin/lsof ]; then
+            /usr/bin/sudo -n /usr/sbin/lsof -nP -a -d cwd -F0pn || return 1
+        else
+            "${LP_LSOF_PROBE:-lsof}" -nP -a -d cwd -F0pn || return 1
+        fi
+        printf '\0\0' || return 1
+        "${LP_PS_PROBE:-ps}" -axo pid= || return 1
+        return 0
+    fi
+    local -a reader
+    reader=(python3 -ISB)
+    # Only the fixed system proc tree needs cross-user link visibility.
+    if [ "$proc" = /proc ] && [ "$EUID" != 0 ]; then
+        reader=(/usr/bin/sudo -n /usr/bin/python3 -ISB)
+    fi
+    "${reader[@]}" -c '
+import json, os, sys, time
+
+proc = sys.argv[1]
+
+def status(path):
+    with open(path + "/stat", "rb") as f:
+        fields = f.read().rpartition(b") ")[2].split()
+    return fields[0], int(fields[6])
+
+def inspect(base, pid):
+    state, flags = status(base)
+    if flags & 0x200000:  # PF_KTHREAD
+        return None
+    tasks = base + "/task"
+    try:
+        tids = os.listdir(tasks)
+    except FileNotFoundError:
+        # Older synthetic trees provide only the process directory.
+        if proc == "/proc" or "task" in os.listdir(base):
+            raise
+        tasks, tids = None, [pid]
+    if pid not in tids:
+        raise ProcessLookupError("missing leader")
+
+    threads = []
+    exe = None
+    for tid in sorted(tids, key=lambda t: t != pid):
+        task = tasks + "/" + tid if tasks else base
+        try:
+            if (status(task)[0] if tasks else state) == b"Z":
+                continue
+            cwd = os.readlink(task + "/cwd")
+            try:
+                root = os.readlink(task + "/root")
+            except FileNotFoundError:
+                if proc == "/proc":
+                    raise
+                root = "/"
+            try:
+                target = os.readlink(task + "/exe")
+            except FileNotFoundError:
+                target = os.readlink(base + "/exe")
+        except (FileNotFoundError, ProcessLookupError):
+            if tasks and tid not in os.listdir(tasks):
+                continue
+            raise
+        # Threads share an executable. Retry a snapshot spanning exec.
+        if exe is not None and target != exe:
+            raise ProcessLookupError("executable changed")
+        exe = target
+        threads.append((tid, cwd, root))
+    if threads:
+        # A zombie leader has no filesystem links. Use a live sibling.
+        _, cwd, root = threads[0]
+        return cwd, exe, root, threads
+
+rows = {}
+for pid in os.listdir(proc):
+    if not pid.isdigit():
+        continue
+    base = os.path.join(proc, pid)
+    # An exiting task can lose exe before the PID disappears.
+    for delay in (0, 0.02, 0.1, 0.25):
+        if delay:
+            time.sleep(delay)
+        try:
+            row = inspect(base, pid)
+            if row:
+                rows[pid] = row
+            break
+        except (FileNotFoundError, ProcessLookupError):
+            if pid not in os.listdir(proc):
+                break
+    else:
+        raise ValueError("unresolved process links")
+print(json.dumps(rows))
+' "$proc"
+}
+
+lp_census_rows() {
+    local probe proc="${LP_PROC_ROOT:-/proc}"
     # ⛔ THE FAIL-CLOSED ARM NEEDS A SEAM A TEST CAN DRIVE ON EVERY HOST. Pointing /proc somewhere
     # missing is not enough: the macOS/container arm falls through to `lsof` and succeeds, so the
     # unreadable case would be untestable exactly where it matters (CI). This forces the SAME return
     # every arm produces when it cannot read the table — never a different code, never a different
     # message shape.
     if [ "${LP_CENSUS_UNAVAILABLE:-0}" = 1 ]; then LP_CENSUS_MECH="forced-unavailable"; return 1; fi
-    mkdir -p "$dir" 2>/dev/null || return 1
-    out="$dir/live-paths.tsv"
-    : >"$out" 2>/dev/null || return 1
-    LP_CENSUS_ROWS=0; LP_CENSUS_PIDS=0; LP_CENSUS_MECH=""
-
+    if [ "${1:-}" = --full-argv ]; then
+        _lp_full_argv "$proc" || return 1
+        return 0
+    fi
     if [ -d "$proc" ] && [ -e "$proc/self/cwd" ]; then
         # ── Linux: the kernel's own per-process links ──────────────────────────────────────────
         # ONE `ls` over the whole table (a per-pid probe is ~50ms x N and is what makes agents
@@ -159,7 +260,9 @@ lp_census() { # <dir>
                     case "$_tok" in
                         /*) printf 'arg\t%s\t%s\n' "$_pid" "$_tok" ;;
                         *=*) case "${_tok#*=}" in
-                                 /*) printf 'arg\t%s\t%s\n' "$_pid" "${_tok#*=}" ;;
+                                 /*) printf 'arg\t%s\t%s\n' "$_pid" "${_tok#*=}"
+                                     # '=' may be the last byte of a directory name.
+                                     _lp_emit_relarg "$_pid" "$_tok" ;;
                                  # ⛔ THE VALUE, NOT THE WHOLE TOKEN: `GIT_DIR=wt-x/.git` emitted whole
                                  # made the matcher join `cwd/GIT_DIR=wt-x/.git`, never matching — while
                                  # the ps arm emitted the value and DID match. The two arms disagreeing
@@ -182,7 +285,7 @@ lp_census() { # <dir>
                     esac
                 done <"$_f" 2>/dev/null
             done
-        } >>"$out" 2>/dev/null
+        } 2>/dev/null
     else
         # ── no /proc (macOS, and the CI runner's own container): lsof for cwd + ps for argv ────
         # Same contract, same TSV. `lsof` is the population probe the macOS arm of
@@ -198,7 +301,7 @@ lp_census() { # <dir>
                 /^p/ { pid = substr($0, 2); next }
                 /^n/ { p = substr($0, 2); sub(/ \(deleted\)$/, "", p)
                        if (pid ~ /^[0-9]+$/ && p ~ /^\//) printf "cwd\t%s\t%s\n", pid, p }'
-            # ⛔ NOT `|| return 0`. This block is inside a `{ … } >>"$out"` group, so a `return` here
+            # ⛔ NOT `|| return 0`. This block is inside the row-emitting group, so a `return` here
             # returned from the WHOLE census: the counters below never ran and BOTH fail-closed gates
             # (`rows -eq 0`, `no cwd/exe`) were skipped, so on a host with `lsof` but no `ps` (the CI
             # runner's own container — this arm's declared target) an EMPTY census returned 0 and the
@@ -213,7 +316,6 @@ lp_census() { # <dir>
                         # the ATTACHED spelling (`--repo=/abs`, `VAR=/abs`) — the /proc arm emits it,
                         # and leaving it out made the two arms disagree about what a holder "named"
                         n = split($i, kv, "=")
-                        if (n == 2 && kv[2] ~ /^\//) { printf "arg\t%s\t%s\n", pid, kv[2]; continue }
                         # ⛔ BOTH SPELLINGS for n >= 2 as well: emitting only the value made the two arms
                         # disagree again for `A=b=c/d` (the /proc arm emits the value, this arm emitted the
                         # whole token), which is the invariant this file exists to hold.
@@ -223,18 +325,30 @@ lp_census() { # <dir>
                             # the whole token while /proc emitted `b=c/wt-o` — still disagreeing, and
                             # this is the ONLY arm on macOS.
                             rest = $i; sub(/^[^=]*=/, "", rest)
-                            if (rest ~ /\//) printf "relarg\t%s\t%s\n", pid, rest
+                            if (rest ~ /^\//) printf "arg\t%s\t%s\n", pid, rest
+                            else if (rest ~ /\//) printf "relarg\t%s\t%s\n", pid, rest
                             else if (rest != "" && rest !~ /^-/) printf "relbare\t%s\t%s\n", pid, rest
                             if ($i ~ /\//) printf "relarg\t%s\t%s\n", pid, $i
-                        else if ($i != "" && $i !~ /^-/) printf "relbare\t%s\t%s\n", pid, $i
+                            else if ($i != "" && $i !~ /^-/) printf "relbare\t%s\t%s\n", pid, $i
                             continue
                         }
                         if ($i ~ /\//) printf "relarg\t%s\t%s\n", pid, $i
+                        else if ($i != "" && $i !~ /^-/) printf "relbare\t%s\t%s\n", pid, $i
                       } }'
             fi
-        } >>"$out" 2>/dev/null
+        } 2>/dev/null
     fi
+}
 
+lp_census() { # <dir>
+    local dir="${1:-}" out rows pids
+    [ -n "$dir" ] || return 1
+    mkdir -p "$dir" 2>/dev/null || return 1
+    out="$dir/live-paths.tsv"
+    : >"$out" 2>/dev/null || return 1
+    LP_CENSUS_ROWS=0; LP_CENSUS_PIDS=0; LP_CENSUS_MECH=""
+
+    lp_census_rows >>"$out" || return 1
     rows="$(wc -l <"$out" 2>/dev/null | tr -d ' ')"
     lp_num "$rows" || rows=0
     pids="$(awk -F'\t' 'NF==3 {print $2}' "$out" 2>/dev/null | sort -u | wc -l | tr -d ' ')"

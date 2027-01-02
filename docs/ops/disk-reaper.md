@@ -6,7 +6,7 @@ doc_status: live
 subjects.team: organisation-design-team
 created: 2026-10-18
 aboutSubjects: organisation-design-team
-aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, issue-4451, issue-4361, disk-reclaim, uv-cache, runner-cache, git-object-store, lane-venvs, worktrees, systemd
+aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, issue-4451, issue-4361, issue-3043, disk-reclaim, uv-cache, runner-cache, git-object-store, lane-venvs, worktrees, systemd
 ---
 
 # Disk reaper (#2032)
@@ -34,7 +34,45 @@ the shipped 3600 s was half of it — see the class note below), and the vendor'
 | `git-pack` | `scripts/reap-git-packs.sh` (#4451) | the checkouts' **`.git/objects/pack`** — **58 GB / 22,147 packs** on pi-cell-5 (22,145 of them `.promisor`), 37 GB on pi-cell-3, 34 GB on pi-cell-1, against 1.7–1.8 GB on the two healthy cells, because those checkouts carry `gc.auto=0` and nothing scheduled ever consolidates the object store. Two phases: **aged orphaned scratch** (`tmp_pack_*` / `tmp_idx_*` / `tmp_rev_*` under `objects/pack`, `tmp_obj_*` under `objects`, older than `REAP_GP_TMP_MIN_AGE_MINUTES`, default 120 — a FRESH one is a live writer's file) and **a cruft-safe repack** (`git repack -d --cruft --cruft-expiration=2.weeks.ago`) gated on `REAP_GP_MAX_PACKS`/`REAP_GP_MAX_PACK_MB` **and** on `REAP_GP_MIN_FREE_MB` free space. ⛔ It NEVER runs `git gc`, `git worktree prune` or `git reflog expire` (measured: `git gc` fails `rc=128` on pi-cell-3 on a stale 0-byte `refs/heads/p1-10360b.lock`, and it prunes worktrees itself), it NEVER un-partializes a `blob:none` clone (`.promisor` packs are consolidated locally, no network), and an unreadable process census removes nothing and fails closed |
 | `docker` | `scripts/reap-docker.sh` (#4165) | Docker's leaked **BuildKit builder** footprint: aged `buildx_buildkit_builder-*` containers (`REAP_DOCKER_BUILDX_MIN_AGE_SECONDS`, default `14400`), dangling `buildx_buildkit_*_state` named volumes (`REAP_DOCKER_VOLUME_MIN_AGE_SECONDS`, default `14400`), anonymous unused volumes on Docker ≥ 23.0 (`REAP_DOCKER_VOLUMES=1` default ON; `--no-volumes` / `REAP_DOCKER_VOLUMES=0` disarms), aged unused images (`REAP_DOCKER_IMAGE_MIN_AGE_HOURS`, default `48`, preserving `label=ci.persist=true`), and aged BuildKit build cache (`REAP_DOCKER_CACHE_MIN_AGE_HOURS`, default `48`). ⛔ Strictly disjoint from `scripts/orchestrator-harness/lane-container-reap.sh` (`fdb-lane-*`, `*-pg`, `*-fdb`, `falkordb*`, `tortoise-ci-*`) and never runs `docker volume prune --all` (which deletes stopped-service named volumes) |
 | `logs` | `scripts/reap-system-logs.sh` (#4361) | the cell's own OS logs: bounds `/var/log/journal` (`journalctl --rotate` + `--vacuum-size=<REAP_LOGS_JOURNAL_MAX_MB>M`, default 256 MB) and truncates oversized syslog-type files IN PLACE (`/var/log/syslog`, `messages`, `kern.log`, `auth.log`, `daemon.log`; `REAP_LOGS_SYSLOG_MAX_MB`, default 256 MB; never `rm`, never follows a symlink). Measured 2026-12-19 on pi-cell-4: 12.6G syslog + 4.1G journal on a 0-byte box; reclaims only above threshold, requires root or `sudo -n`, and reports a named failure when privilege is denied |
+| `tmp-scratch` | `scripts/reap-tmp-scratch.sh` (#3043) | Closed producer files and explicitly disposable verification and test trees, aged at least 24 hours by default. |
 
+## Temporary scratch
+
+Run `bash scripts/disk-reaper.sh --only tmp-scratch --dry-run` to inspect candidates.
+The hourly pass includes this class first. The frequent cache pass stays cache-only.
+The delegate accepts `--root DIR` and `--min-age SECONDS`. The corresponding settings
+are `REAP_TMP_ROOT` (default `/tmp`) and `REAP_TMP_MIN_AGE_SECONDS` (default 86400).
+Use an absolute physical directory. The standard macOS `/tmp` alias is supported.
+
+* Only regular files with known producer names qualify. These include `pi-bash-*.log`,
+  `uv-*.lock`, `gh-rest-read.*`, `pi-reap-git.*.ct` and the PR query and prune
+  scratch names from `pi-reap-worktrees.sh`. Preservation archives stay in place.
+* Creators should remove their verification trees on exit. To allow cleanup after a
+  crash, create an owned regular `.pi-tmp-scratch` file at the top of a private
+  `pi-verify-*`, `vfy-*` or `pi-test-*` directory. This opts the whole tree,
+  including any `.venv`, into cleanup. Keep durable work and evidence elsewhere.
+  The gitless worktree arm reserves all three prefixes, including unmarked trees.
+* The owner, device and modification time must qualify throughout. Git metadata,
+  runtime directories, runner state, special files, hardlinked files and group- or world-writable
+  directories veto the tree. Top-level links are skipped. Child symlinks are
+  unlinked without traversing their targets.
+* The shared live-paths census supplies command-line and working-directory
+  references. The worker checks mounts and live references at startup and again
+  per candidate. Linux compares device and inode across process roots, working
+  directories, executables, descriptors and mappings. It checks bind sources
+  and mount targets across visible threads' mount namespaces. macOS uses lsof and mount.
+  Cross-user inspection needs noninteractive sudo for the read-only probe when
+  running unprivileged. Removal runs as the caller. A failed probe stops the pass.
+  A non-cooperating process can still acquire a reference after the last observation.
+* The standalone worker locks the open root directory without creating a lock file.
+  The entry point retains its canonical pass lock and tmpfs fallback. A failed
+  pass-lock creation or token write stops before any class runs. Failure to acquire the directory lock or finish within the watchdog
+  (`REAP_TMP_TIMEOUT_SECONDS`, default 1500) gives exit 3 and unknown totals.
+  The entry point uses one watchdog with the shorter positive limit of this
+  setting and `DISK_REAPER_CLASS_TIMEOUT`.
+  Inspect individual removal lines for progress before a failure. The status file
+  uses the suffix `_tmp_scratch`. Dry-run space is an allocated-block estimate.
+  Apply credits a positive filesystem delta only after observed removal.
 
 ## Why one entry point
 
@@ -2664,21 +2702,11 @@ of that decision, not an optimisation.
   scheduled alongside them (`com.eldato.disk-reaper`), and retiring them is a follow-up
   that needs a measured window on a Mac — which the Linux cells this was built for
   cannot provide.
-* **The general stale `/tmp` population** (c1: **148 826 entries > 24 h ≈ 15 G**; c4's `/tmp`
-  measured 48 G) — **the gitless half is implemented on the merged base, not here**: #3272
-  (`f2d40ef8`) added `--include-gitless` to `scripts/reap-abandoned-worktrees.sh`, reached from this
-  pass's abandoned arm (`DISK_REAPER_GITLESS=0` off-switch), so a `/tmp/<name>` tree with no `.git` is
-  swept once its liveness witness (a live-pid cwd/exe census) says no live process is in it. The
-  remainder is filed as **#3043** and is still not implemented: it is a different trade from
-  `class=runner-work` — a live lane's cwd can BE under `/tmp` (measured, a running `pi` lane cwd'd in
-  `/tmp/cell-t3/.worktrees/…`), so an mtime floor is not proof of death, and a scratch copy is the only
-  artifact of an unfinished review. Beyond the pass's own bounds (the count ceiling,
-  `REAP_AW_GITLESS_MAX` default 10 per root, now charged to AGED candidates — #3278 — and a per-root
-  wall-clock budget on its **expensive per-candidate work**, `REAP_AW_BUDGET_SECONDS` default 300 s, inside
-  a `DISK_REAPER_CLASS_TIMEOUT` of 1800 *per root invocation*) and the trees a `.git`-owned arm claims, it needs an
-  owner ruling on what scratch counts as evidence — the same reversal-of-a-decision problem
-  `docs/ops/disk-consumers.md` G2 records. Do not "just add an age sweep": it would delete working
-  lanes' trees.
+* **Blanket temporary-directory cleanup** — `tmp-scratch` is limited to the producers
+  and marked trees above. The existing gitless worktree sweep (#3272) has separate
+  eligibility rules, `DISK_REAPER_GITLESS=0` off-switch and per-root bounds.
+  A lane may use an old tree as its working directory or as unique evidence.
+  Age alone cannot establish that such a tree is disposable.
 
 ## Measured evidence (2026-10-18, cell-3, this box)
 
