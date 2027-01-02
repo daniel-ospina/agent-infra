@@ -22,7 +22,7 @@ into the orchestrator MCP server in `mcp-servers/orchestrator/server.py`.
 | `triage` | deterministic Layer 1 guards (hard paths, surface-membership refinement, trivial-ask & routine bug/cleanup auto-dispatch fast path, spend/destructive flags, mechanical jargon lint) + Layer 2 closed-schema JEV triage -> a route, guarded flags, human gate, required workflow, and durable `OPEN` receipt |
 | `submit_brief` | Stage 2 for routes reaching Daniel: structured Decision Brief -> mechanical linter (jargon, local-only prototype rejection, and `#4988` pre-question research substance: prior-decision outcome, checkable evidence + finding, option implications, recommendation reason, `why_human`) -> structural classifier (incl. `lacks_substantiated_research_or_human_rationale`) -> formatted brief + compact `reminder_text` (preserving `Context:`, `Evidence:`, and `Why your call:`) + inline UX prototype metadata + `OPEN` receipt, or a 3-part AX refusal (`refused`, `exact_failures`, `exact_fix`, plus `return_to_agent=true` / `next_action="research_and_resubmit"` / `human_gate_preserved=true` on research gaps) |
 | `status` | read receipts by `receipt_id`, `issue_ref`, or `lane_id`; transition `OPEN` -> `ANSWERED` or `WITHDRAWN` |
-| `remind` | Stage 4 (read-only): return a compact, self-contained phone-sized reminder for one unambiguous `OPEN` submitted human-gate receipt (never guesses on ambiguity; refuses resolved/stale/ineligible receipts; preserves `Context:`, `Evidence:`, `Why your call:`, and `criteria_check` criteria and validation plan), or validate a caller-supplied `message` and suggest the full replacement when lossy |
+| `remind` | Stage 4 (read-only): return a compact, self-contained phone-first reminder (executive recommendation, quick options, and exact reply tokens above `---`; full `## Breakdown` with `Context:`, `Evidence:`, `Why your call:`, and `criteria_check` criteria and validation plan below `---`) for one unambiguous `OPEN` submitted human-gate receipt (never guesses on ambiguity; refuses resolved/stale/ineligible receipts; exempts exact stored `Evidence:` text and dotted semver strings like `0.2.48 passed` from `mixed_status_and_decision`), or validate a caller-supplied `message` and suggest the full replacement when lossy |
 
 ## Binding prior decisions (#5041)
 
@@ -255,7 +255,7 @@ during setup. An unavailable check leaves setup free to continue.
   The offline `trusted` flags and `all_trusted` stay false. Inspect the current
   [Codex hook list](https://developers.openai.com/codex/hooks/#review-and-trust-hooks)
   with `/hooks` for the provider’s verdict.
-- **Execution** remains `unobserved`. Only a lifecycle event can show that a handler ran.
+- **Execution** reports `observed` (matching installed SHA-256), `stale_binary`, or `unobserved` as a string (with full timestamp/event details under `execution_detail`) from the non-sensitive atomic `0600` heartbeat at `~/.pi/agent/state/hook-telemetry.json` (`ORCH_HOOK_TELEMETRY_FILE`), without modifying or asserting Codex trust.
 
 The reader treats malformed, nonregular and over-1-MiB inputs as unavailable.
 Reading an existing TOML file needs Python 3.11 or newer.
@@ -347,3 +347,47 @@ local T3 instance (zero peer links, `#4952`).
 trivial, process, opaque, routine, product-strategy, deep-tech, and revisit categories. Tests:
 `mcp-servers/orchestrator/test_question_triage.py`; optional live harness:
 `mcp-servers/orchestrator/calibrate_question_triage.py`.
+
+## Mac watcher idempotency, webhook delivery & inbox migration (`#5083`/`#5084`/`#5169`)
+
+- **Read-only local T3 MCP token (`#5083`):** Issue with `--subject mcp-client --scope orchestration:read`
+  (least privilege; required for T3 `0.1.16` `/mcp` auth) and store `T3_MCP_URL` / `T3_MCP_BEARER_TOKEN`
+  in `~/.pi/agent/keys.env` (`0600`). `_KEYS_ENV_CONFIG_KEYS` intentionally omits those keys so
+  `_history_reader()` can read sparse history without granting organizer write access to `MacT3Notifier`.
+- **Origin delivery & duplicate prevention (`#5084`):**
+  - `_visible_origins` matches both canonical `format_brief` and `reminder_text` (normalized for
+    harmless line-ending, trailing-space, and blank-line differences; still rejects quotes/substrings).
+  - Reachable linked origins receive a bounded settling grace window (`ORIGIN_SETTLE_GRACE_S = 90s`,
+    overridable via `OWNER_QUESTION_WATCH_ORIGIN_SETTLE_S`); unlinked, unreachable, expired, or
+    missing-timestamp receipts surface immediately.
+  - Before retrying a `surface_error` (e.g., `rc=124` timeout-after-delivery), `_reconcile` checks the
+    target Mac inbox thread for an automated non-quoted message matching the receipt's `Ref:` and
+    canonical body; it promotes directly to `active` when found and fails closed when unreadable.
+- **Event-driven webhook delivery & migration drain (`#5169`):**
+  - `OWNER_QUESTION_WATCH_WEBHOOK_URL` (HTTPS or loopback HTTP only) sends JSON
+    `{event: "owner_question_fallback", receipt_id, replayKey, payload_b64}` to a T3 webhook
+    `schedule_task` bound to a dedicated quiet fallback thread.
+  - `OWNER_QUESTION_WATCH_LEGACY_INBOX_THREAD_IDS` (comma-separated) preserves retiring thread
+    cursors in `legacy_inbox_cursors` and keeps draining pending replies without posting new fallbacks
+    to legacy threads.
+- **Structured reply parsing (`#5169`):** `parse_structured_reply` maps unambiguous exact labels,
+  standalone letters (`A`, `B: note`, `Option A`), standalone numbers (`1`, `2`), and `Approve criteria`
+  to canonical option labels while passing prose (`"Actually wait"`, `"All cells"`) and out-of-range
+  values through verbatim. Multi-open disambiguation remains unchanged.
+
+## Daily synthetic E2E canary (`#5170`)
+
+`tools/fleet/owner_question_canary.py` (scheduled daily at 08:15 via
+`templates/launchd/com.eldato.owner-question-canary.plist`) verifies the owner-question pipeline
+without sending real alerts or modifying live receipts:
+
+- `--synthetic-only`: isolated temp-dir E2E checks covering `triage` → phone-first `submit_brief`
+  (`#5164`/`#5168`), watcher origin-visible skip/settling grace/webhook/`rc=124` reconcile/structured
+  reply/last-open unpin (`#5084`/`#5169`), and Codex + Antigravity Stop hooks with spilled outputs
+  and telemetry heartbeats (`#5094`/`#5170`).
+- `--live-only`: read-only checks of `owner_question_watch.py health --json`, both provider hooks'
+  `install --check --json` (offline Codex `all_trusted=false` is informational), and
+  `t3 environment list --json` against `--expected-cells` (default `pi-cell-1..5`; empty disables).
+- Writes atomic `0600` metadata to `~/.pi/agent/state/owner-question-canary.json` and a capped
+  rolling `0600` log to `~/.pi/agent/state/owner-question-canary.log` (`--no-state` disables writes).
+- Exit codes: `0` all requested checks pass, `1` concrete check failure, `3` unmeasured/timeout.

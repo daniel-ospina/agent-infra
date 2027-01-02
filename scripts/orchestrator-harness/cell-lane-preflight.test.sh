@@ -876,11 +876,22 @@ grep -Fq '`pi`' "$T_stub/bin/pi" && ok "A38 generated pi stub preserves literal 
 
 # A39 — --provider codex supports codex login status, refuses keys-unreadable and codex-missing
 A39="$WORK/a39-codex"; mkdir -p "$A39/bin" "$A39/empty-bin"
+unset CODEX_RATE_LIMIT_LATCH_PATH LANE_PREFLIGHT_SKIP_CODEX_QUOTA
 cat > "$A39/bin/codex" <<'FCXPF'
 #!/usr/bin/env bash
 if [ "${1:-}" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
 if [ "${1:-}" = "login" ] && [ "${2:-}" = "status" ]; then
+  if [ "${CX_STORED_KEY:-}" = 1 ]; then echo 'API key configured - fixture' >&2; exit 0; fi
   [ "${CX_PF_AUTH:-0}" = "1" ] && exit 0 || exit 1
+fi
+if [ "${1:-}" = app-server ] && [ -n "${CX_PCT:-}" ]; then
+  touch "$HOME/rpc"
+  read -r init
+  echo '{"id":1,"result":{}}'
+  read -r initialized
+  read -r limits
+  printf '{"id":2,"result":{"rateLimits":{"planType":"pro","primary":{"usedPercent":%s,"resetsAt":4102444800}}}}\n' "$CX_PCT"
+  exit 0
 fi
 if [ "${1:-}" = "exec" ]; then
   printf '%s\n' "$@" > "${CX_PF_ARGV:?}"
@@ -911,6 +922,34 @@ A39C_OUT="$(cd "$A39" && env -u CODEX_API_KEY CELL_HOME="$A39" HOME="$A39" \
   bash "$TARGET" --provider codex --bound 10 --attempts 1 2>/dev/null)"; A39C_RC=$?
 [ "$A39C_RC" -eq 2 ] && ok "A39g missing codex refuses rc=2" || bad "A39g expected 2, got $A39C_RC: $A39C_OUT"
 assert_has "A39h missing codex emits why=codex-missing" "why=codex-missing" "$A39C_OUT"
+
+quota_preflight() {
+  rm -f "$A39/exec" "$A39/rpc"
+  (cd "$A39" && env -u CODEX_API_KEY CELL_HOME="$A39" HOME="$A39" \
+    CODEX_BIN="$A39/bin/codex" CX_PF_AUTH=1 CX_PF_ARGV="$A39/exec" PATH="$A39/bin:/usr/bin:/bin" \
+    "$@" bash "$TARGET" --provider codex --bound 10 --attempts 1)
+}
+quota_out="$(quota_preflight CX_PCT=101)"; quota_rc=$?
+[ "$quota_rc" -eq 3 ] && [ -f "$A39/rpc" ] && [ ! -e "$A39/exec" ] \
+  && ok "A39 exhausted OAuth avoids exec" || bad "A39 exhausted rc=$quota_rc: $quota_out"
+assert_has "A39 quota evidence" "LANE_CAPABILITY=refused why=codex-rate-limited used_pct=101 resets_at=4102444800 plan=pro" "$quota_out"
+cell_scripts="$A39/cell/.pi/agent/scripts"
+mkdir -p "$cell_scripts/fleet" "$A39/login"
+cp "$TARGET" "$cell_scripts/"
+cp "$HERE/../../tools/fleet/codex_rate_limit.py" "$cell_scripts/fleet/"
+split_out="$(TARGET="$cell_scripts/cell-lane-preflight.sh" quota_preflight \
+  CELL_HOME="$A39/cell" HOME="$A39/login" CX_PCT=100)"; split_rc=$?
+[ "$split_rc" -eq 3 ] && [[ "$split_out" == *why=codex-rate-limited* ]] && [ ! -e "$A39/exec" ] \
+  && [ -s "$A39/login/.pi/agent/state/codex-rate-limit-latch.json" ] \
+  && ok "A39 split-home helper refuses before exec" || bad "A39 split-home rc=$split_rc: $split_out"
+for mode in CX_PCT=broken CX_PCT=42; do
+  quota_preflight "$mode" >/dev/null && [ -f "$A39/rpc" ] && [ -s "$A39/exec" ] \
+    && ok "A39 $mode still executes" || bad "A39 $mode blocked execution"
+done
+for mode in LANE_PREFLIGHT_SKIP_CODEX_QUOTA=1 CODEX_API_KEY=test CX_STORED_KEY=1; do
+  quota_preflight CX_PCT=100 "$mode" >/dev/null && [ ! -e "$A39/rpc" ] && [ -s "$A39/exec" ] \
+    && ok "A39 $mode skips OAuth quota" || bad "A39 $mode did not bypass quota"
+done
 
 # A40 — $HOME/pi-keys.env fallback (credential + standalone PI_LANE_*) and ENV_FILE=/dev/null isolation
 A40="$WORK/a40-pikeys"; mkdir -p "$A40/home" "$A40/bin"
