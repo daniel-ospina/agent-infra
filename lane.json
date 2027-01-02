@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18139.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/18125-ci-runner-topology-fallback-arm-max-all"
+    },
+    {
+      "kind": "sha",
+      "value": "814bc69d0bce1719966b9d58754b20d6fa4bb3af"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18139"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 262,
+  "ended_at": 1798889191,
+  "exit_code": 0,
+  "heartbeat_at": 1798889191,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-18139-1798888929-p3349451-3e702169",
+  "lease_until": 1798925791,
+  "pid": 3349451,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798888929,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18139",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18139"
+}
