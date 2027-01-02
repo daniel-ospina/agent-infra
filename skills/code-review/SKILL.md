@@ -2065,8 +2065,12 @@ review. Use lowercase `owner/repo#number` and the inventory item IDs.
 - Use read-only Tortoise entity and connection reads on the issue's WorkItem
   and parent Goal. Verify the canonical issue and goal links. Inspect one to
   two hops for siblings, children, governing decisions, and outstanding NAND
-  or gap Points. The CLI fallback is
-  `tortoise-graph.sh closure-read <WorkItem ID or issue URL> <Goal ID> [<graph>]`.
+  or gap Points. Save the JSON from
+  `tortoise-graph.sh closure-read <WorkItem ID> <Goal ID> [<graph>]`.
+  Inspect that same JSON and pass it on stdin to
+  `python3 "$AGENT_INFRA_PATH/scripts/lib/closure-proof.py" graph-snapshot`. Add the resulting
+  `graph-sha256=<digest>` to the reviewer’s `graph-workitem` evidence. The
+  runner, recorder and landing check compare it with the live graph snapshot.
   Record six `graph` rows named `graph-workitem`, `graph-goal`, `graph-siblings`,
   `graph-children`, `graph-decisions`, and `graph-gaps`. Use `CLEAR` only
   with a complete read and no blocking constraint, giving `source=` and

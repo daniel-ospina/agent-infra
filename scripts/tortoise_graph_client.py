@@ -848,7 +848,7 @@ def main(argv):
             resolved = entity["id"] if entity is not None else node_id
             walk = json.loads(tool("tortoise_explore",
                                    {"node_id_or_query": resolved, "hops": 2,
-                                    "include_content": False, **graph}, allow_empty=False))
+                                    "include_content": True, **graph}, allow_empty=False))
             if (not isinstance(walk, dict) or not isinstance(walk.get("entity"), dict)
                     or walk["entity"].get("id") != resolved
                     or not isinstance(walk.get("connected"), dict) or not walk["connected"]

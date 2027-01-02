@@ -1232,8 +1232,11 @@ or ambiguous evidence.
 
 Before declaring CLEAN, use read-only Tortoise get_entity (issue URL or its
 canonical WorkItem ID) and explore_connections (one to two hops) from the
-WorkItem and parent Goal. The CLI fallback is tortoise-graph.sh closure-read
-<WorkItem ID or issue URL> <Goal ID> [<graph>]. Verify a unique core:WorkItem and Goal and check
+WorkItem and parent Goal. Save the JSON from tortoise-graph.sh closure-read
+<WorkItem ID> <Goal ID> [<graph>]. Inspect that saved graph data and pass it to
+python3 "$AGENT_INFRA_PATH/scripts/lib/closure-proof.py" graph-snapshot on stdin. Include the output
+as graph-sha256=<digest> in the graph-workitem evidence. Verify a unique
+core:WorkItem and Goal and check
 siblings, children, governing decisions, and unresolved NAND/gap Points. Add
 graph-workitem, graph-goal, graph-siblings, graph-children, graph-decisions,
 and graph-gaps rows (scope graph). Report query source as source=<query reference>

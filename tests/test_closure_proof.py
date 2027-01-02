@@ -104,7 +104,7 @@ def test_unreachable_graph_cannot_pass_on_review_claim(monkeypatch):
 
     monkeypatch.setattr(subprocess, "check_output", unreachable)
     roots, waivers = PROOF["graph_proof_inputs"](KEY, rows, COMMENTS, URL, HEAD)
-    _, errors = PROOF["read_graph"](KEY, roots, waivers)
+    _, _, errors = PROOF["read_graph"](KEY, roots, waivers)
     assert len(errors) == 1
     assert errors[0].startswith("graph UNVERIFIED")
 
@@ -170,7 +170,7 @@ def graph_payload():
     }
 
 
-def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False, graph_ids=None, reviewed_graph_ids=None):
+def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False, graph_ids=None, reviewed_graph_ids=None, reviewed_payload=None):
     import io
     import json
     import sys
@@ -181,6 +181,8 @@ def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False,
         rows[KEY, item][2] = f"source=two-hop-read id={identifier} observed=nonblocking"
     if approval:
         rows[KEY, "graph-goal"][1] = "UNVERIFIED"
+    if not landing:
+        rows[KEY, "graph-workitem"][2] += f" graph-sha256={PROOF['graph_snapshot'](payload)}"
     table = "## Closure Proof Table\n" + "\n".join(
         "| " + " | ".join([issue, item, *values]) + " |"
         for (issue, item), values in rows.items()
@@ -226,6 +228,11 @@ def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False,
         reviewed = compliant_rows(comments) if reviewed_graph_ids is not None else rows.copy()
         for item, identifier in (reviewed_graph_ids or {}).items():
             reviewed[KEY, item][2] = f"source=two-hop-read id={identifier} observed=nonblocking"
+        digest = PROOF["graph_snapshot"](payload if reviewed_payload is None else reviewed_payload)
+        reviewed[KEY, "graph-workitem"] = [
+            *reviewed[KEY, "graph-workitem"][:2],
+            f"{reviewed[KEY, 'graph-workitem'][2]} graph-sha256={digest}",
+        ]
         monkeypatch.setitem(main.__globals__, "recorded_table", lambda *args: reviewed.copy())
     else:
         argv += ["--read-graph"]
@@ -320,3 +327,24 @@ def test_landing_requests_review_when_only_recorded_graph_scope_is_stale(monkeyp
         check_graph(monkeypatch, tmp_path, payload, landing=True,
                     graph_ids=reviewed, reviewed_graph_ids={})
     assert not isinstance(exc.value, PROOF["ReviewRequired"])
+
+
+def test_landing_requests_review_when_connected_content_changes(monkeypatch, tmp_path):
+    from copy import deepcopy
+
+    payload = graph_payload()
+    statement = {
+        "id": "statement-123456789", "pointKind": "core:statement", "status": "live",
+        "content": "The production prerequisite was satisfied.",
+        "_from": "123456789-goal", "_to": "statement-123456789", "_relationship": "related",
+    }
+    payload["goal"]["walk"]["connected"]["points"] = [statement]
+    reviewed_payload = deepcopy(payload)
+    ids = {"graph-gaps": statement["id"]}
+    assert check_graph(monkeypatch, tmp_path, payload, landing=True, graph_ids=ids,
+                       reviewed_payload=reviewed_payload) == 0
+
+    statement["content"] = "The production prerequisite is no longer satisfied."
+    with pytest.raises(PROOF["ReviewRequired"], match="graph snapshot"):
+        check_graph(monkeypatch, tmp_path, payload, landing=True, graph_ids=ids,
+                    reviewed_payload=reviewed_payload)

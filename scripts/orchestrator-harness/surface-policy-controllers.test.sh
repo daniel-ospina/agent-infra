@@ -283,6 +283,7 @@ sed -n '/^      PENDING:\*)$/,/^      FAILED:\*)$/p' "$ORCH" | sed '$d' | sed '$
 : > "$TMP/t2m.spy"; : > "$TMP/t2m.log"
 (
   PR=1770; OR="daniel-ospina/tortoise"; MERGE_AUTHORITY="gate"; V="PENDING:ci"; HEAD_N="$SHA1"
+  SURF_VERDICT=PASS; _sp_active=0
   LOG="$TMP/t2m.log"; O="$TMP/t2-O"
   stg_lvl_start() { :; }
   disp() { :; }

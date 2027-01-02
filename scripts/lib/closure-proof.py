@@ -143,9 +143,35 @@ def graph_scope_errors(key, rows, observed, overridden):
     return errors
 
 
+def graph_snapshot(payload):
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+    snapshot = {}
+    for role in ("workitem", "goal"):
+        result = payload[role]
+        walk = result["walk"]
+        snapshot[role] = {
+            "entity": result["entity"],
+            "root": walk["entity"],
+            "connected": {
+                group: sorted(nodes, key=canonical)
+                for group, nodes in walk["connected"].items()
+            },
+        }
+    return hashlib.sha256(canonical(snapshot).encode()).hexdigest()
+
+
+def graph_snapshot_errors(key, rows, digest):
+    evidence = rows[key, "graph-workitem"][2]
+    if re.findall(r"(?:^|\s)graph-sha256=(\S+)", evidence) != [digest]:
+        return ["graph snapshot differs from the reviewed data or is missing"]
+    return []
+
+
 def read_graph(key, roots, overridden):
     if any(len(ids) != 1 for ids in roots) or roots[0] == roots[1]:
-        return {}, ["graph roots UNVERIFIED: require distinct WorkItem and Goal IDs"]
+        return {}, None, ["graph roots UNVERIFIED: require distinct WorkItem and Goal IDs"]
     workitem_id, goal_id = (next(iter(ids)) for ids in roots)
     command = Path(__file__).resolve().parents[1] / "tortoise-graph.sh"
     repo, number = key.rsplit("#", 1)
@@ -240,9 +266,10 @@ def read_graph(key, roots, overridden):
                     or (category == "children" and status in {"blocked", "unresolved", "open"})
                 ):
                     errors.append(f"graph-{category} UNRESOLVED: {node_id}")
+        digest = graph_snapshot(payload)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
-        return {}, ["graph UNVERIFIED: read-only WorkItem/Goal lookup did not establish complete connected data"]
-    return observed, list(dict.fromkeys(errors))
+        return {}, None, ["graph UNVERIFIED: read-only WorkItem/Goal lookup did not establish complete connected data"]
+    return observed, digest, list(dict.fromkeys(errors))
 
 
 def validate(key, issue, comments, rows, pr_url, head):
@@ -354,7 +381,7 @@ def proof_digest(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["inventory", "check", "extract", "classify"])
+    parser.add_argument("mode", choices=["inventory", "check", "extract", "classify", "graph-snapshot"])
     parser.add_argument("--repo")
     parser.add_argument("--pr", type=int)
     parser.add_argument("--head")
@@ -369,6 +396,9 @@ def main():
     if args.tsv:
         escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
         text = re.sub(r"\\([nrt\\])", lambda match: escapes[match[1]], text)
+    if args.mode == "graph-snapshot":
+        print(graph_snapshot(json.loads(text)))
+        return 0
     if args.mode == "extract":
         rows = table(text)
         if rows:
@@ -430,8 +460,10 @@ def main():
             failures = validate(key, issue, comments, rows, pr_url, args.head)
             if not failures and (args.read_graph or args.record is not None):
                 roots, overridden = graph_proof_inputs(key, proof_rows, comments, pr_url, args.head)
-                observed, failures = read_graph(key, roots, overridden)
+                observed, graph_digest, failures = read_graph(key, roots, overridden)
                 failures.extend(graph_scope_errors(key, proof_rows, observed, overridden))
+                if args.record is None and not failures:
+                    failures.extend(graph_snapshot_errors(key, proof_rows, graph_digest))
             if reviewed is not None:
                 reviewed_rows = {row: values for row, values in reviewed.items() if row[0] == key}
                 recorded_failures = validate(key, issue, comments, reviewed, pr_url, args.head)
@@ -443,6 +475,8 @@ def main():
                         recorded_failures.append("graph roots or waivers differ from current proof")
                     else:
                         recorded_failures.extend(graph_scope_errors(key, reviewed_rows, observed, overridden))
+                        if not recorded_failures:
+                            recorded_failures.extend(graph_snapshot_errors(key, reviewed_rows, graph_digest))
                 review_errors.extend(f"{key}: {error}" for error in recorded_failures)
             errors.extend(f"{key}: {error}" for error in failures)
     if rows:
