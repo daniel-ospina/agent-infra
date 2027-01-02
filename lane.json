@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1990.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1909-viral-radar-automation"
+    },
+    {
+      "kind": "sha",
+      "value": "7f4575585584216ba4718b26afc13b47d9c03b90"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/prd-1990"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 11371,
+  "ended_at": 1798883624,
+  "exit_code": 0,
+  "heartbeat_at": 1798883624,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1990-1798872253-p1929431-52571e9d",
+  "lease_until": 1798920224,
+  "pid": 1929431,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798872253,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1990",
+  "worktree": "/home/cmux/DMeer/.worktrees/prd-1990"
+}
