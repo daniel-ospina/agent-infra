@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18126.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/18107-support-drift-standalone-option"
+    },
+    {
+      "kind": "sha",
+      "value": "7da002d15defff535cd6a734a8b47ad658dc4b29"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18126"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 365,
+  "ended_at": 1798876156,
+  "exit_code": 0,
+  "heartbeat_at": 1798876156,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-18126-1798875791-p3157804-23262182",
+  "lease_until": 1798912756,
+  "pid": 3157804,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798875791,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18126",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18126"
+}
