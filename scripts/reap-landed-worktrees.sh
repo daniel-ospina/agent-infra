@@ -302,7 +302,7 @@ is_locked_member() { # <member-list> <path>
 
 # ── per-repo sweep ───────────────────────────────────────────────────────────────────────────────
 sweep_repo() { # <repo-path>
-    local repo="$1" canon main_sha censusdir census c path br head12 ahead anc dirty_n
+    local repo="$1" canon main_sha censusdir census c path br head_ref head_sha head12 ahead anc dirty_n
     local examined=0 eligible=0 removed=0 failed=0 skipped=0 deferred=0 deadline now
     # ⛔ `CANDS` IS DECLARED AS AN ARRAY, NOT AS `""` (measured at the #4258 fix). Under `set -u`,
     # `${#CANDS[@]}` on a SCALAR that was only ever assigned the empty string is `CANDS: unbound
@@ -603,15 +603,20 @@ sweep_repo() { # <repo-path>
             kept_held=$((kept_held + 1)); emit "KEPT reason=$GUARD_REASON path=$path"; continue
         fi
 
-        br="$(git_at "$path" rev-parse --abbrev-ref HEAD)" || br=""
-        head12="$(git_at "$path" rev-parse --verify --quiet 'HEAD^{commit}')" || head12=""
-        if [ -z "$head12" ]; then
+        head_ref="$(git_at "$path" rev-parse --symbolic-full-name HEAD)" || head_ref=""
+        case "$head_ref" in
+            refs/heads/*) br="${head_ref#refs/heads/}" ;;
+            HEAD) br=HEAD ;;
+            *) kept_unprovable=$((kept_unprovable + 1)); emit "KEPT reason=unprovable path=$path detail=no-ref"; continue ;;
+        esac
+        head_sha="$(git_at "$path" rev-parse --verify --quiet 'HEAD^{commit}')" || head_sha=""
+        if [ -z "$head_sha" ]; then
             kept_unprovable=$((kept_unprovable + 1)); emit "KEPT reason=unprovable path=$path detail=no-head"; continue
         fi
-        head12="$(printf '%s' "$head12" | cut -c1-12)"
+        head12="${head_sha:0:12}"
 
         if guard_detached "$br"; then
-            kept_detached=$((kept_detached + 1)); emit "KEPT reason=detached path=$path head=$head12"; continue
+            kept_detached=$((kept_detached + 1)); emit "KEPT reason=detached path=$path head=$head12 owner=pi-reap-worktrees"; continue
         fi
 
         dirty_n=""   # assigned by the expensive guard below
@@ -625,9 +630,9 @@ sweep_repo() { # <repo-path>
         # `kept-ahead` whatever its working-tree state).
         # BOTH readings are taken and printed: the count is the reading #4194 names, ancestry is the
         # proof the incumbent uses. Anything unreadable is NOT zero.
-        ahead="$(git_at "$path" rev-list --count "$MAIN_REF..$br")" || ahead=""
+        ahead="$(git_at "$path" rev-list --count "$MAIN_REF..$head_ref")" || ahead=""
         anc="no"
-        if git_at "$path" merge-base --is-ancestor "$head12" "$MAIN_REF" >/dev/null 2>&1; then anc="yes"; fi
+        if git_at "$path" merge-base --is-ancestor "$head_sha" "$MAIN_REF" >/dev/null 2>&1; then anc="yes"; fi
         if guard_ahead "$ahead" "$anc" "$br"; then
             kept_ahead=$((kept_ahead + 1)); emit "KEPT reason=$GUARD_REASON path=$path"
             continue
@@ -668,10 +673,12 @@ sweep_repo() { # <repo-path>
             fi
         fi
         if [ -z "$why" ]; then
-            now_sha="$(git_at "$path" rev-parse --verify --quiet 'HEAD^{commit}')" || now_sha=""
+            # A reviewer can detach at the same commit. Only the registered
+            # reaper can verify that a detached head has no open PR.
+            now_sha="$(git_at "$path" rev-parse HEAD --symbolic-full-name HEAD)" || now_sha=""
             case "$now_sha" in
                 '') why="head-unreadable-at-fork" ;;
-                "$head12"*) : ;;
+                "$head_sha"$'\n'"$head_ref") : ;;
                 *) why="head-moved" ;;
             esac
         fi

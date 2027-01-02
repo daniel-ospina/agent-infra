@@ -878,27 +878,50 @@ def check_location(base, name):
 def check_task(base, pid):
     check_location(base, "cwd")
     table = os.path.join(base, "fd")
-    for fd in os.listdir(table):
-        if pid == str(os.getpid()) and fd in pinned:
+    own_table = pid == str(os.getpid())
+    vanished = False
+    fds_before = set(os.listdir(table))
+    targets = {}
+    for fd in fds_before:
+        if own_table and fd in pinned:
             continue
         try:
             target = os.readlink(os.path.join(table, fd))
         except FileNotFoundError:
+            # A worker may have passed the file to another thread before closing it.
+            if not own_table:
+                vanished = True
+                continue
             # Listing our own table again would reopen the same transient descriptor.
             try:
                 os.lstat(os.path.join(table, fd))
             except FileNotFoundError:
+                if not stat.S_ISDIR(os.stat(table).st_mode):
+                    raise ProcessLookupError("missing descriptor directory")
                 continue
             raise
         if held(target):
             keep("live-fd")
+        targets[fd] = target
+    if not own_table:
+        # Reuse can hide a handoff even when every readlink succeeds.
+        fds_after = set(os.listdir(table))
+        if fds_after != fds_before:
+            return True
+        for fd, previous in targets.items():
+            current = os.readlink(os.path.join(table, fd))
+            if held(current):
+                keep("live-fd")
+            if current != previous:
+                vanished = True
+    return vanished
 
 def group_tasks(base, fields):
     tasks = os.path.join(base, "task")
     tids = os.listdir(tasks)
     # stat field 20 counts threads, including the leader. Fields start at 3.
     if len(fields) < 18 or fields[17] != str(len(tids)).encode() or os.path.basename(base) not in tids:
-        keep("census-unreadable")
+        raise ProcessLookupError("inconsistent task list")
     return [os.path.join(tasks, tid) for tid in tids]
 
 def process_stat(base):
@@ -944,12 +967,16 @@ def check_process(pid, counts):
         counts["kthreads"] += 1
         return False
     try:
+        tasks_before = group_tasks(base, process_stat(base))
         check_location(base, "exe")
-        check_task(base, pid)
+        vanished = check_task(base, pid)
         # A live leader need not share its descriptor table or cwd with workers.
-        for task in group_tasks(base, process_stat(base)):
+        for task in tasks_before:
             if os.path.basename(task) != pid:
-                check_task(task, pid)
+                vanished |= check_task(task, pid)
+        tasks_after = group_tasks(base, process_stat(base))
+        if set(tasks_before) != set(tasks_after) or vanished:
+            raise ProcessLookupError("group membership or descriptors changed during scan")
     except PermissionError as err:
         category = restricted_category(base, err)
         if category is None:
@@ -974,17 +1001,23 @@ def check_live():
     counts = {"kthreads": 0, "other_uid": 0, "privileged": 0}
     saw_self = False
     for pid in pids:
-        try:
-            if check_process(pid, counts) and pid == self_pid:
-                saw_self = True
-        except (FileNotFoundError, ProcessLookupError):
-            if pid not in os.listdir(proc):
-                continue
-            fields = process_stat(os.path.join(proc, pid))
-            if fields[:1] == [b"Z"]:
-                check_exited_group(os.path.join(proc, pid), fields)
-                continue
-            raise
+        # A worker can exit between listing task/ and reading its cwd or fd.
+        # Repeat the whole group so a replacement worker's holds are checked.
+        # A positive hold, permission error or persistent gap still vetoes.
+        for attempt in range(3):
+            try:
+                if check_process(pid, counts) and pid == self_pid:
+                    saw_self = True
+                break
+            except (FileNotFoundError, ProcessLookupError):
+                if pid not in os.listdir(proc):
+                    break
+                fields = process_stat(os.path.join(proc, pid))
+                if fields[:1] == [b"Z"]:
+                    check_exited_group(os.path.join(proc, pid), fields)
+                    break
+                if attempt == 2:
+                    raise
     if not saw_self:
         keep("census-unreadable")
     return counts
