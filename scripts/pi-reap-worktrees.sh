@@ -4028,6 +4028,8 @@ with gzip.open(sys.argv[1], "rb") as saved, subprocess.Popen(sys.argv[2:], stdou
     elif [ -e "$prefix.untracked.tar.gz" ]; then
         return 1
     fi
+    run_bounded 1 "$out" "$GIT_BIN" -C "$path" ls-files --unmerged -z || return 1
+    [ ! -s "$out" ] || return 1
     run_bounded 1 "$out" "$GIT_BIN" -C "$path" diff --cached --binary --no-ext-diff --no-textconv "$MAIN_REF" -- &&
         tb_timeout 1 cmp -s "$out" "$prefix.index.patch" &&
         run_bounded 1 "$out" "$GIT_BIN" -C "$path" diff --binary --no-ext-diff --no-textconv "$MAIN_REF" -- &&
@@ -4086,6 +4088,11 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
     if [ "$rc" != 0 ]; then log "BACKUP-FAIL $path git diff rc=$rc"; rm -f "$out" "$listf"; return 1; fi
     cp "$out" "$patch" || { rm -f "$out" "$listf"; return 1; }
 
+    # A cached diff cannot reconstruct the individual stages of a conflict.
+    if ! run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "$GIT_BIN" -C "$path" ls-files --unmerged -z || [ -s "$out" ]; then
+        log "BACKUP-FAIL $path unmerged index entries cannot be backed up"
+        rm -f "$out" "$listf"; return 1
+    fi
     if ! run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$dir/$slug.index.patch" "$GIT_BIN" -C "$path" \
             diff --cached --binary --no-ext-diff --no-textconv "$MAIN_REF" --; then
         log "BACKUP-FAIL $path cannot capture index"
@@ -6093,12 +6100,11 @@ def scan_process(base):
             sys.exit(1)
         check(os.fsencode(cwd))
         for fd in os.listdir(task + "/fd"):
-            try:
-                check(os.fsencode(os.readlink(task + "/fd/" + fd)))
-            except FileNotFoundError:
-                if fd in os.listdir(task + "/fd"):
-                    raise
-    if set(os.listdir(tasks)) != tids:
+            # A vanished fd may have been duplicated. Let scan_proc retry the group.
+            check(os.fsencode(os.readlink(task + "/fd/" + fd)))
+    with open(base + "/stat", "rb") as f:
+        fields = f.read().rpartition(b") ")[2].split()
+    if set(os.listdir(tasks)) != tids or len(tids) != int(fields[17]):
         raise ProcessLookupError()
     with open(base + "/maps", "rb") as maps:
         for row in maps:
@@ -6257,6 +6263,10 @@ remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
         if ! after="$(payload_stamp "$isolated" "$5" "$gd")" || [ "$before" != "$after" ]; then
             REMOVE_SKIP_VERDICT=backup-changed
             log "REMOVE-SKIP $path payload changed during verification or unreadable"
+        elif ! census="$(forced_handle_census "$isolated" "$gd")" || [ "$census" != clear ]; then
+            REMOVE_SKIP_VERDICT=live-refound
+            [ "$census" = held ] || census=unreadable
+            log "REMOVE-SKIP $path pre-remove handle census: $census"
         elif run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
                 "$GIT_BIN" -C "$REPO_CANON" worktree remove --force "$isolated"; then
             log "REMOVED-FORCED $path"

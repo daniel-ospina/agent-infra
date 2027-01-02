@@ -1328,6 +1328,83 @@ case_task_churn() {
     return $((CASE_FAIL > 0))
 }
 
+# Interleave changes with the final census, without relying on process timing.
+case_fd_handoff() {
+    local race path pid
+    for race in handoff join churn stable; do
+        newfixture "$race" || return 1
+        UNDER_TEST="$FB/reaper"
+        ln -s "$HERE/lib" "$FB/lib" || return 1
+        path="$FB/root/old"; pid="$FB/proc/11"
+        mkdir -p "$path" "$pid/task/13/fd" || return 1
+        touch "$path/held" || return 1
+        age_path "$path/held" 400; age_path "$path" 400
+        sed 's/ 1$/ 2/' "$pid/stat" >"$FB/two" && mv "$FB/two" "$pid/stat" || return 1
+        ln -s / "$pid/task/13/cwd" && ln -s / "$pid/task/13/fd/7" || return 1
+        python3 - "$1" "$race" >"$UNDER_TEST" <<'PY' || return 1
+from pathlib import Path
+from textwrap import indent
+import sys
+
+source = Path(sys.argv[1]).read_text()
+start = "def check_task(base, pid):"
+read = "            target = os.readlink(os.path.join(table, fd))"
+if source.count(start) != 1 or source.count(read) != 1:
+    sys.exit("missing census injection point")
+before_task = """
+from pathlib import Path
+worker = Path(base)
+changing = mode == "final" and worker.name in ("13", "14")
+if changing:
+    with (Path(proc) / "attempts").open("a") as log:
+        log.write("x")
+    if race == "handoff" and worker.name == "13":
+        replacement = worker.with_name("14")
+        worker.rename(replacement)
+        link = replacement / "fd/7"
+        link.unlink()
+        link.symlink_to(Path(root) / "held")
+"""
+before_read = """
+if changing:
+    new = worker.with_name("16")
+    if race in ("handoff", "join") and not new.exists():
+        (new / "fd").mkdir(parents=True)
+        (new / "cwd").symlink_to("/")
+        (new / "fd/8").symlink_to(Path(root) / "held")
+        status = Path(proc) / pid / "stat"
+        status.write_text(status.read_text().rsplit(" ", 1)[0] + " 3\\n")
+    if race != "join":
+        (Path(table) / fd).unlink()
+    if race == "churn":
+        (Path(table) / str(int(fd) + 1)).symlink_to("/")
+"""
+source = source.replace(start, start + f"\n    race = {sys.argv[2]!r}" + indent(before_task, "    "))
+print(source.replace(read, indent(before_read, " " * 12) + read))
+PY
+        pass "$FB" --include-gitless --apply
+        case "$race" in
+            handoff|join)
+                [ "$OUT_RC" = 0 ] && [ -f "$path/held" ] && [ -L "$pid/task/16/fd/8" ] &&
+                    grep -qF 'reason=toctou (live-fd)' <<<"$OUT"
+                case_check "$?" "$race exposes the new worker holding fd 8"
+                if [ "$race" = handoff ]; then
+                    [ -d "$pid/task/14/fd" ] && [ ! -L "$pid/task/14/fd/7" ]
+                    case_check "$?" "worker 14 stayed alive after closing fd 7"
+                fi ;;
+            churn)
+                [ "$OUT_RC" = 3 ] && [ -f "$path/held" ] && [ "$(cat "$FB/proc/attempts")" = xxx ] &&
+                    grep -qF 'reason=toctou (census-unreadable)' <<<"$OUT"
+                case_check "$?" "three unstable descriptor scans fail closed" ;;
+            stable)
+                [ "$OUT_RC" = 0 ] && [ ! -d "$path" ] && [ "$(cat "$FB/proc/attempts")" = xx ] &&
+                    grep -qF "REAPED $path " <<<"$OUT"
+                case_check "$?" "a stable second scan clears the checkout" ;;
+        esac
+    done
+    return $((CASE_FAIL > 0))
+}
+
 # pthread_exit ends only the leader. Keep the worker and its actual kernel fd
 # alive until the delegate has returned, with no tree path in the holder's argv.
 case_worker() {
@@ -1619,6 +1696,7 @@ if [ "$(id -u)" != 0 ]; then
     expect_pass "Q unprivileged restrictions" case_restricted "$OWNER"
 fi
 expect_pass "Q worker churn" case_task_churn "$OWNER"
+expect_pass "Q worker descriptor handoff" case_fd_handoff "$OWNER"
 expect_pass "Q incomplete and fully exited task groups" case_tasks "$OWNER"
 if [ -d /proc/self/task ]; then
     expect_pass "R an exited leader with a live worker holding a file" case_worker "$OWNER"
@@ -1654,7 +1732,7 @@ scratch_mutation MUT_LONE_ZOMBIE case_tasks 's/if fields\[:1\] == \[b"Z"\]:/if F
 scratch_mutation MUT_TASKS case_tasks 's/if len(fields) < 18 .*:/if False:/'
 if [ -d /proc/self/task ]; then
     scratch_mutation MUT_WORKER case_worker 's/if not status.read().rpartition.*:/if False:/'
-    scratch_mutation MUT_LIVE_WORKER case_live_worker 's/check_task(task, pid)/pass/'
+    scratch_mutation MUT_LIVE_WORKER case_live_worker 's/vanished |= check_task(task, pid)/pass/'
 fi
 scratch_mutation MUT_MOUNT_CR case_mountinfo 's/\.split(b" ")/.split()/'
 scratch_mutation MUT_MOUNT_ESCAPE case_mountinfo 's/target = re.sub(.*fields\[4\])/target = fields[4]/'

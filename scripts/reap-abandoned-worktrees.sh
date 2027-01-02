@@ -878,24 +878,28 @@ def check_location(base, name):
 def check_task(base, pid):
     check_location(base, "cwd")
     table = os.path.join(base, "fd")
+    vanished = False
     for fd in os.listdir(table):
         if pid == str(os.getpid()) and fd in pinned:
             continue
         try:
             target = os.readlink(os.path.join(table, fd))
         except FileNotFoundError:
+            # A worker may have passed the file to another thread before closing it.
+            if pid != str(os.getpid()):
+                vanished = True
+                continue
             # Listing our own table again would reopen the same transient descriptor.
             try:
                 os.lstat(os.path.join(table, fd))
             except FileNotFoundError:
-                # A missing table means the worker vanished. Retry the group
-                # so a replacement's private descriptors are checked too.
                 if not stat.S_ISDIR(os.stat(table).st_mode):
                     raise ProcessLookupError("missing descriptor directory")
                 continue
             raise
         if held(target):
             keep("live-fd")
+    return vanished
 
 def group_tasks(base, fields):
     tasks = os.path.join(base, "task")
@@ -948,12 +952,16 @@ def check_process(pid, counts):
         counts["kthreads"] += 1
         return False
     try:
+        tasks_before = group_tasks(base, process_stat(base))
         check_location(base, "exe")
-        check_task(base, pid)
+        vanished = check_task(base, pid)
         # A live leader need not share its descriptor table or cwd with workers.
-        for task in group_tasks(base, process_stat(base)):
+        for task in tasks_before:
             if os.path.basename(task) != pid:
-                check_task(task, pid)
+                vanished |= check_task(task, pid)
+        tasks_after = group_tasks(base, process_stat(base))
+        if set(tasks_before) != set(tasks_after) or vanished:
+            raise ProcessLookupError("group membership or descriptors changed during scan")
     except PermissionError as err:
         category = restricted_category(base, err)
         if category is None:
