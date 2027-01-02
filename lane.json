@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18058.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17969-seven-harnesses"
+    },
+    {
+      "kind": "sha",
+      "value": "e4ad41b07481237a0e75bbd416cacaf37ea26b86"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18058"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1567,
+  "ended_at": 1798859865,
+  "exit_code": 0,
+  "heartbeat_at": 1798859865,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-18058-1798858298-p2722066-9bb2a7a8",
+  "lease_until": 1798896465,
+  "pid": 2722066,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798858298,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18058",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18058"
+}
