@@ -419,6 +419,35 @@ if grep -q 'REFUSED to start' "$TMP/held.err" && kill -0 "$held_pid" 2>/dev/null
 else
   bad "case I held: the wrapper did not stay resident after the pane refused"
 fi
+launchd_row() (
+  local reported_pid="$1" up="$HERE/../harness-up"
+  O="$REFUSAL_O"
+  PLATFORM=mac
+  HARNESS_UP_OS=Darwin
+  source <(sed -n '/^# >>> helpers$/,/^# <<< helpers$/p' "$up")
+  source <(sed -n '/^hu_row_launchd() {$/,/^}$/p' "$up")
+  hu_row() { printf '%s\n' "$4"; }
+  launchctl() { printf 'state = running\npid = %s\n' "$reported_pid"; }
+  hu_bounded() { shift; "$@"; }
+  hu_row_launchd
+)
+for ((attempt=0; attempt<30; attempt++)); do
+  held_row="$(launchd_row "$held_pid")"; row_rc=$?
+  [ "$row_rc" = 1 ] && break
+  sleep 0.1
+done
+if kill -0 "$holder_pid" 2>/dev/null && [ "$row_rc" = 1 ] &&
+   [[ "$held_row" == REFUSED-SINGLETON*"waiting"* ]]; then
+  ok "case I held: the launchd row reports refusal while the holder is alive"
+else
+  bad "case I held: expected a non-green waiting row, got rc=$row_rc: $held_row"
+fi
+other_row="$(launchd_row "$holder_pid")"; row_rc=$?
+if [ "$row_rc" = 0 ] && [[ "$other_row" == OK* ]]; then
+  ok "case I held: another launchd PID does not inherit the refusal"
+else
+  bad "case I held: expected OK for a different PID, got rc=$row_rc: $other_row"
+fi
 kill "$holder_pid" 2>/dev/null || true
 wait "$holder_pid" 2>/dev/null || true
 wait "$held_pid"; held_rc=$?
