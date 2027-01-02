@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18166.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/18161-reader-abstention-bicycle-main-red"
+    },
+    {
+      "kind": "sha",
+      "value": "953540bde78210f7eb8599263466616cb9fc8d09"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18166"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 16,
+  "ended_at": 1798891656,
+  "exit_code": 1,
+  "heartbeat_at": 1798891656,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-18166-1798891640-p359483-c9cc0e2e",
+  "lease_until": 1798928256,
+  "pid": 359483,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798891640,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-18166",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18166"
+}
