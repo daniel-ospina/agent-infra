@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/pi-cell-5.kprfix-stallfix-20270102T012437Z-1798853085-p2090349-f515f81a",
+  "_sha": "406ae0161c637b8cd43812ce15a82d0fe2388a2d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-premise-labs/bg/stallfix-20270102T012437Z.log"
+    },
+    {
+      "kind": "sha",
+      "value": "7ae4a8e822e3a91438ede6aba61f5b4ba9cf9bdf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/orchestrator-premise-labs/state/wt-stallfix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 103,
+  "ended_at": 1798853188,
+  "exit_code": 0,
+  "heartbeat_at": 1798853188,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-stallfix-20270102T012437Z-1798853085-p2090349-f515f81a",
+  "lease_until": 1798855588,
+  "pid": 2090349,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1798853085,
+  "state": "DONE",
+  "tag": "stallfix-20270102T012437Z",
+  "worktree": "/home/cmux/orchestrator-premise-labs/state/wt-stallfix"
+}
