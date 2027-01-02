@@ -103,7 +103,8 @@ def test_unreachable_graph_cannot_pass_on_review_claim(monkeypatch):
         raise subprocess.CalledProcessError(4, args[0])
 
     monkeypatch.setattr(subprocess, "check_output", unreachable)
-    errors = PROOF["graph_read_errors"](KEY, rows, COMMENTS, URL, HEAD)
+    roots, waivers = PROOF["graph_proof_inputs"](KEY, rows, COMMENTS, URL, HEAD)
+    _, errors = PROOF["read_graph"](KEY, roots, waivers)
     assert len(errors) == 1
     assert errors[0].startswith("graph UNVERIFIED")
 
@@ -169,7 +170,7 @@ def graph_payload():
     }
 
 
-def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False, graph_ids=None):
+def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False, graph_ids=None, reviewed_graph_ids=None):
     import io
     import json
     import sys
@@ -222,7 +223,10 @@ def check_graph(monkeypatch, tmp_path, payload, *, approval=None, landing=False,
             "--head", HEAD, "--body-file", str(body)]
     if landing:
         argv += ["--pr-body-proof", "--record", "review.json"]
-        monkeypatch.setitem(main.__globals__, "recorded_table", lambda *args: rows.copy())
+        reviewed = compliant_rows(comments) if reviewed_graph_ids is not None else rows.copy()
+        for item, identifier in (reviewed_graph_ids or {}).items():
+            reviewed[KEY, item][2] = f"source=two-hop-read id={identifier} observed=nonblocking"
+        monkeypatch.setitem(main.__globals__, "recorded_table", lambda *args: reviewed.copy())
     else:
         argv += ["--read-graph"]
     monkeypatch.setattr(sys, "argv", argv)
@@ -294,3 +298,25 @@ def test_landing_requires_disposition_for_new_connected_statement(monkeypatch, t
         check_graph(monkeypatch, tmp_path, payload, landing=True)
     assert check_graph(monkeypatch, tmp_path, payload, landing=True,
                        graph_ids={"graph-gaps": "statement-123456789"}) == 0
+
+
+def test_landing_requests_review_when_only_recorded_graph_scope_is_stale(monkeypatch, tmp_path):
+    payload = graph_payload()
+    statement = {
+        "id": "statement-123456789", "pointKind": "core:statement", "status": "live",
+        "_from": "123456789-goal", "_to": "statement-123456789", "_relationship": "related",
+    }
+    payload["goal"]["walk"]["connected"]["points"] = [statement]
+    reviewed = {"graph-gaps": "statement-123456789"}
+    with pytest.raises(PROOF["ReviewRequired"], match="graph-gaps.*current connected IDs"):
+        check_graph(monkeypatch, tmp_path, payload, landing=True,
+                    graph_ids=reviewed, reviewed_graph_ids={})
+    with pytest.raises(ValueError, match="graph-gaps.*current connected IDs") as exc:
+        check_graph(monkeypatch, tmp_path, payload, landing=True, reviewed_graph_ids=reviewed)
+    assert not isinstance(exc.value, PROOF["ReviewRequired"])
+
+    statement["pointKind"] = "core:gap"
+    with pytest.raises(ValueError, match="graph-gaps UNRESOLVED") as exc:
+        check_graph(monkeypatch, tmp_path, payload, landing=True,
+                    graph_ids=reviewed, reviewed_graph_ids={})
+    assert not isinstance(exc.value, PROOF["ReviewRequired"])

@@ -740,7 +740,31 @@ gh_bounded() {
   fi
   return "$_ghb_rc"
 }
+
 # END gh-bound
+
+closure_merge_scope() {
+  local body proof="${_HERE_RS:-}/../lib/closure-proof.py"
+  if [ ! -f "$proof" ]; then proof="$HOME/.pi/agent/scripts/lib/closure-proof.py"; fi
+  if [ ! -f "$proof" ] && [ -n "${AGENT_INFRA_PATH:-}" ]; then
+    proof="$AGENT_INFRA_PATH/scripts/lib/closure-proof.py"
+  fi
+  body="$(gh_bounded pr view "$PR" --repo "$OR" --json body \
+    --jq 'if has("body") and (.body == null or (.body | type) == "string") then (.body // "") else error("PR body unavailable") end')" || return 1
+  python3 "$proof" classify --repo "$OR" <<< "$body"
+}
+
+closure_disable_auto() {
+  local state query='if has("autoMergeRequest") then (if .autoMergeRequest == null then "off" else "on" end) else "unknown" end'
+  state="$(gh_bounded pr view "$PR" --repo "$OR" --json autoMergeRequest --jq "$query")" || return 1
+  case "$state" in
+    off) return 0 ;;
+    on) gh_bounded pr merge "$PR" --repo "$OR" --disable-auto || return 1 ;;
+    *) return 1 ;;
+  esac
+  state="$(gh_bounded pr view "$PR" --repo "$OR" --json autoMergeRequest --jq "$query")" || return 1
+  [ "$state" = off ]
+}
 # ── THE WORKER LAUNCHER (worker-terminal.sh) ────────────────────────────────────
 # Every worker this loop starts — fixers, reviewers, rail workers — is started, counted and killed
 # through ONE module. That is not tidiness: the launcher, the census the caps read, and the reaper
@@ -8127,7 +8151,6 @@ while true; do
         # job is to shrink the open-PR queue. Crediting it here is what lets a record answer "was
         # the long cycle merging, fixing, reviewing, or none of the above".
         stg_lvl_start l2_merge || :
-        gh_bounded pr ready "$PR" --repo "$OR" >/dev/null 2>&1 || true
         # ⛔ ONLY WHERE GREEN MEANS THE EVIDENCE EXISTS (review round 2, P2 — agent-infra#2132). On a
         # RAIL repo `ai-review-gate` is not in `$REQ`, so V=GREEN means "the required checks pass",
         # NOT "a reviewer recorded something" — the exact premise agent-infra#1825 exists to refute.
@@ -8147,7 +8170,21 @@ while true; do
         # `spendcount-<PR>-<oldhead>` per pushed head until the PR terminates).
         rm -f "$O/state/fixspend-$PR-"* "$O/state/spendcount-$PR-"* "$O/state/transportrefund-$PR-"* "$O/state/revbail-$PR-"* "$O/state/revtransportrefund-$PR-"* 2>/dev/null || true
         [ "$MERGE_AUTHORITY" = "gate" ] && rm -f "$O/state/needsreview-$PR-"* 2>/dev/null || true
-        if [ "$MERGE_AUTHORITY" = "rail" ]; then
+        _closure_scope=""
+        if [ "$MERGE_AUTHORITY" = "gate" ] && [ "${SURF_VERDICT:-}" = "PASS" ]; then
+          if ! _closure_scope="$(closure_merge_scope 2>>"$LOG")" ||
+             { [ "$_closure_scope" != closing ] && [ "$_closure_scope" != nonclosing ]; }; then
+            disp "$PR" "${HEAD_N:-}" GREEN wait "current closure scope unavailable"
+            continue
+          fi
+          if [ "$_closure_scope" = closing ] && ! closure_disable_auto >>"$LOG" 2>&1; then
+            disp "$PR" "${HEAD_N:-}" GREEN wait "could not verify unattended merge is disabled"
+            continue
+          fi
+        fi
+        gh_bounded pr ready "$PR" --repo "$OR" >/dev/null 2>&1 || true
+        if [ "$MERGE_AUTHORITY" = "rail" ] || [ "$_closure_scope" = closing ]; then
+          # Closing PRs use the worker for the live landing check.
           # RAIL MODE (agent-infra#1764). The repo does NOT require the review gate, so the merge
           # authority is its own rail (scripts/admin-merge.sh), which computes head-bound evidence
           # and merges. We NEVER call `gh pr merge` here: on this repo it would land the PR on the
@@ -8203,9 +8240,11 @@ while true; do
                 [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
                   _m_is40=1; _m_pin=(--match-head-commit "$HEAD_N") ;;
               esac
-              if [ "$_m_is40" = "0" ] && [ "${_sp_active:-0}" = "1" ]; then
-                echo "#$PR GREEN merge blocked: HEAD_N='${HEAD_N:-<empty>}' is not a 40-hex SHA (never merge unpinned when surface-policy active)" >>"$LOG"
+              if [ "$_m_is40" = "0" ]; then
+                echo "#$PR GREEN merge blocked: HEAD_N='${HEAD_N:-<empty>}' is not a 40-hex SHA (never merge unpinned)" >>"$LOG"
                 disp "$PR" "${HEAD_N:-}" GREEN wait "non-40-hex head blocked (never merge unpinned)"
+              elif ! _closure_scope="$(closure_merge_scope 2>>"$LOG")" || [ "$_closure_scope" != nonclosing ]; then
+                disp "$PR" "${HEAD_N:-}" GREEN wait "closure scope changed or unavailable before merge"
               elif gh_bounded pr merge "$PR" --repo "$OR" --squash ${_m_pin[@]+"${_m_pin[@]}"} >>"$LOG" 2>&1; then
                 echo "#$PR MERGED" >>"$LOG"; disp "$PR" "${HEAD_N:-}" GREEN act "merged (gate authority)"
               else
@@ -8224,60 +8263,19 @@ while true; do
         # not doing — and on a rail repo, where PENDING is the majority state, the field answered "was
         # this cycle fixing?" for a cycle that was only waiting to merge.
         stg_lvl_start l2_merge || :
-        gh_bounded pr ready "$PR" --repo "$OR" >/dev/null 2>&1 || true
+        # PR text and issue evidence can change while checks are pending.
         if [ "$MERGE_AUTHORITY" = "gate" ]; then
-          if [ "${SURF_VERDICT:-}" != "PASS" ]; then
-            echo "#$PR PENDING auto-merge blocked by surface-policy verdict='${SURF_VERDICT:-<unset>}'" >>"$LOG"
-            disp "$PR" "${HEAD_N:-}" "$V" wait "surface-policy held (${SURF_VERDICT:-<unset>})"
+          if closure_disable_auto >>"$LOG" 2>&1; then
+            gh_bounded pr ready "$PR" --repo "$OR" >/dev/null 2>&1 || true
+            echo "#$PR PENDING: waiting for the landing-time closure check" >>"$LOG"
+            disp "$PR" "${HEAD_N:-}" "$V" wait "waiting for the landing-time closure check"
           else
-            _live_base_ok=1
-            if [ "${_sp_active:-0}" = "1" ]; then
-              _lb="$(gh_bounded pr view "$PR" --repo "$OR" --json baseRefName --jq .baseRefName 2>/dev/null)"
-              if [ -z "${_lb:-}" ] || [ "$_lb" != "${BASE_BR:-}" ]; then
-                _live_base_ok=0
-                echo "#$PR PENDING auto-merge blocked: baseRefName changed (${BASE_BR:-?} -> ${_lb:-<empty>})" >>"$LOG"
-                disp "$PR" "${HEAD_N:-}" "$V" wait "baseRefName changed before auto-merge (fail-closed)"
-              fi
-            fi
-            if [ "$_live_base_ok" = "1" ]; then
-              _am_ok=0
-              _am_is40=0
-              case "${HEAD_N:-}" in
-                [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
-                  _am_is40=1 ;;
-              esac
-              if [ "$_am_is40" = "1" ]; then
-                _am_err=""
-                if _am_err="$(gh_bounded pr merge "$PR" --repo "$OR" --squash --auto --match-head-commit "$HEAD_N" 2>&1)"; then
-                  _am_ok=1
-                else
-                  printf '%s\n' "$_am_err" >>"$LOG"
-                  _pr_nid="$(gh_bounded pr view "$PR" --repo "$OR" --json id --jq .id 2>/dev/null)"
-                  if [ -n "${_pr_nid:-}" ] && gh_bounded api graphql \
-                       -f query='mutation($id:ID!,$oid:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$oid,mergeMethod:SQUASH}){pullRequest{number}}}' \
-                       -f id="$_pr_nid" -f oid="$HEAD_N" >>"$LOG" 2>&1; then
-                    _am_ok=1
-                  fi
-                fi
-              elif [ "${_sp_active:-0}" = "0" ]; then
-                if gh_bounded pr merge "$PR" --repo "$OR" --squash --auto >>"$LOG" 2>&1; then
-                  _am_ok=1
-                fi
-              fi
-              if [ "$_am_ok" = "1" ]; then
-                echo "#$PR auto-armed" >>"$LOG"; disp "$PR" "${HEAD_N:-}" "$V" act "auto-merge armed (gate authority)"
-              else
-                disp "$PR" "${HEAD_N:-}" "$V" wait "auto-merge arm FAILED (retried next cycle; never unpinned)"
-              fi
-            fi
+            disp "$PR" "${HEAD_N:-}" "$V" wait "could not verify unattended merge is disabled"
           fi
         else
-          # RAIL MODE: `--auto` must NOT be armed. It merges the moment the REPO'S required checks
-          # pass, which on a rail-managed repo bypasses the rail entirely — the same bypass the
-          # GREEN arm avoids. Wait for the next cycle; once every required check is non-red the
-          # GREEN arm dispatches the rail.
-          echo "#$PR PENDING (rail mode: auto-merge deliberately NOT armed — arming it would bypass the rail)" >>"$LOG"
-          disp "$PR" "${HEAD_N:-}" "$V" wait "waiting: checks pending (rail mode — auto-merge deliberately not armed)"
+          gh_bounded pr ready "$PR" --repo "$OR" >/dev/null 2>&1 || true
+          echo "#$PR PENDING (rail mode: auto-merge NOT armed)" >>"$LOG"
+          disp "$PR" "${HEAD_N:-}" "$V" wait "waiting: checks pending (rail mode)"
         fi ;;
       FAILED:*)
         # ⛔ NO LEVEL OPENS HERE. The earlier justification ("its `HEAD_N` re-read and check

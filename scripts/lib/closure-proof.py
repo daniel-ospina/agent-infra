@@ -120,14 +120,32 @@ def graph_ids(evidence):
     return set(re.findall(r"\bid=([\w-]{12,})\b", evidence))
 
 
-def graph_read_errors(key, rows, comments, pr_url, head):
+def graph_proof_inputs(key, rows, comments, pr_url, head):
     overridden = {
         item for item in (f"graph-{name}" for name in GRAPH)
         if rows[key, item][1] == "UNVERIFIED" and approved(comments, pr_url, head, item)
     }
     roots = [graph_ids(rows[key, f"graph-{role}"][2]) for role in ("workitem", "goal")]
+    return roots, overridden
+
+
+def graph_scope_errors(key, rows, observed, overridden):
+    errors = []
+    for category, ids in observed.items():
+        item = f"graph-{category}"
+        evidence = rows[key, item][2]
+        if item not in overridden and (graph_ids(evidence) != ids or (
+            not ids and not re.search(r"\bobserved=none(?:\s|$)", evidence)
+        )):
+            errors.append(f"{item} UNVERIFIED: current connected IDs differ from the proof")
+        if item in overridden and ids:
+            errors.append(f"{item} UNVERIFIED: current connected IDs require a disposition")
+    return errors
+
+
+def read_graph(key, roots, overridden):
     if any(len(ids) != 1 for ids in roots) or roots[0] == roots[1]:
-        return ["graph roots UNVERIFIED: require distinct WorkItem and Goal IDs"]
+        return {}, ["graph roots UNVERIFIED: require distinct WorkItem and Goal IDs"]
     workitem_id, goal_id = (next(iter(ids)) for ids in roots)
     command = Path(__file__).resolve().parents[1] / "tortoise-graph.sh"
     repo, number = key.rsplit("#", 1)
@@ -222,18 +240,9 @@ def graph_read_errors(key, rows, comments, pr_url, head):
                     or (category == "children" and status in {"blocked", "unresolved", "open"})
                 ):
                     errors.append(f"graph-{category} UNRESOLVED: {node_id}")
-        for category, ids in observed.items():
-            item = f"graph-{category}"
-            evidence = rows[key, item][2]
-            if item not in overridden and (graph_ids(evidence) != ids or (
-                not ids and not re.search(r"\bobserved=none(?:\s|$)", evidence)
-            )):
-                errors.append(f"{item} UNVERIFIED: current connected IDs differ from the proof")
-            if item in overridden and ids:
-                errors.append(f"{item} UNVERIFIED: current connected IDs require a disposition")
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
-        return ["graph UNVERIFIED: read-only WorkItem/Goal lookup did not establish complete connected data"]
-    return list(dict.fromkeys(errors))
+        return {}, ["graph UNVERIFIED: read-only WorkItem/Goal lookup did not establish complete connected data"]
+    return observed, list(dict.fromkeys(errors))
 
 
 def validate(key, issue, comments, rows, pr_url, head):
@@ -345,7 +354,7 @@ def proof_digest(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["inventory", "check", "extract"])
+    parser.add_argument("mode", choices=["inventory", "check", "extract", "classify"])
     parser.add_argument("--repo")
     parser.add_argument("--pr", type=int)
     parser.add_argument("--head")
@@ -368,6 +377,12 @@ def main():
             print("| --- | --- | --- | --- | --- |")
             for (issue, item), values in rows.items():
                 print("| " + " | ".join([issue, item, *values]) + " |")
+        return 0
+
+    if args.mode == "classify":
+        if not re.fullmatch(REPO, args.repo or ""):
+            raise ValueError("repo is required")
+        print("closing" if closing_refs(text, args.repo) else "nonclosing")
         return 0
 
     if not re.fullmatch(REPO, args.repo or "") or not args.pr:
@@ -413,14 +428,22 @@ def main():
             pr_url = f"https://github.com/{args.repo}/pull/{args.pr}"
             proof_rows = {row: values for row, values in rows.items() if row[0] == key}
             failures = validate(key, issue, comments, rows, pr_url, args.head)
-            if args.read_graph and args.record is None and not failures:
-                failures = graph_read_errors(key, proof_rows, comments, pr_url, args.head)
+            if not failures and (args.read_graph or args.record is not None):
+                roots, overridden = graph_proof_inputs(key, proof_rows, comments, pr_url, args.head)
+                observed, failures = read_graph(key, roots, overridden)
+                failures.extend(graph_scope_errors(key, proof_rows, observed, overridden))
             if reviewed is not None:
                 reviewed_rows = {row: values for row, values in reviewed.items() if row[0] == key}
                 recorded_failures = validate(key, issue, comments, reviewed, pr_url, args.head)
-                review_errors.extend(f"{key}: {error}" for error in recorded_failures)
                 if not failures and not recorded_failures:
-                    failures = graph_read_errors(key, reviewed_rows, comments, pr_url, args.head)
+                    recorded_roots, recorded_overrides = graph_proof_inputs(
+                        key, reviewed_rows, comments, pr_url, args.head
+                    )
+                    if recorded_roots != roots or recorded_overrides != overridden:
+                        recorded_failures.append("graph roots or waivers differ from current proof")
+                    else:
+                        recorded_failures.extend(graph_scope_errors(key, reviewed_rows, observed, overridden))
+                review_errors.extend(f"{key}: {error}" for error in recorded_failures)
             errors.extend(f"{key}: {error}" for error in failures)
     if rows:
         errors.append("unexpected Closure Proof Table rows")

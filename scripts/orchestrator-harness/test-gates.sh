@@ -658,18 +658,34 @@ sed -n '/^      GREEN)$/,/^      PENDING:\*)$/p' "$ORCH" | sed '$d' | sed '$s/ ;
 grep -E '^shq\(\) \{' "$ORCH" > "$TMP/shq.sh"
 # shellcheck disable=SC1090
 [ -s "$TMP/shq.sh" ] && . "$TMP/shq.sh"
+# shellcheck disable=SC1090
+. <(ex closure_merge_scope; ex closure_disable_auto)
 if [ -s "$TMP/greenarm.sh" ] && grep -q 'MERGE_AUTHORITY.*rail' "$TMP/greenarm.sh" && bash -n "$TMP/greenarm.sh" 2>/dev/null; then
   drive_green() { # drive_green <authority> <req> [<gate-name>] [<surf-verdict>] -> writes $TMP/g.spy / g.tspy / LOG
     # `: >`, never `rm -f` (review P2, round 2): an ABSENT file made `! grep -q new-session`
     # pass vacuously in the gate drive — the tmux mock never ran, so there was no file to read.
     : > "$TMP/g.spy"; : > "$TMP/g.tspy"; : > "$TMP/g.log"
-    ( PR=1765; OR=daniel-ospina/agent-infra; REPO="$TMP/grepo"; BR=fix/x; HEAD_N=deadbeef
+    ( PR=1765; OR=daniel-ospina/agent-infra; REPO="$TMP/grepo"; BR=fix/x; HEAD_N=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       MR=3; MERGE_AUTHORITY="$1"; REQ="$2"; REVIEW_GATE="${3:-ai-review-gate}"
       if [ $# -ge 4 ]; then SURF_VERDICT="$4"; else SURF_VERDICT="PASS"; fi
+      PR_BODY_FIXTURE="${5:-}"; PR_BODY_CHANGED="${6:-}"
+      AGENT_INFRA_PATH="$(dirname "$(dirname "$HERE")")"
       SPAWN_CWD="$REPO"   # the loop sets it at startup; the driver supplies what the loop supplies
       LOG="$TMP/g.log"; O="$TMP/gO"; mkdir -p "$O/state"
       sess() { return 1; }; claim_live() { return 1; }; can_spawn() { return 0; }
-      gh()   { echo "GH $*" >> "$TMP/g.spy"; return 0; }
+      gh() {
+        echo "GH $*" >> "$TMP/g.spy"
+        case "$*" in
+          *'--json body '*)
+            if [ -n "$PR_BODY_CHANGED" ] && [ "$(rg -c -- '--json body ' "$TMP/g.spy")" -gt 1 ]; then
+              printf '%s\n' "$PR_BODY_CHANGED"
+            else
+              printf '%s\n' "$PR_BODY_FIXTURE"
+            fi ;;
+          *'--json autoMergeRequest '*) printf 'off\n' ;;
+        esac
+        return 0
+      }
       # ⛔ THE SHIPPED ARMS CALL `gh_bounded`, NOT `gh` (agent-infra#2028). A TRANSPARENT PASS-THROUGH on
       # purpose: the bound itself is graded by `gh-bound.test.sh` against the real block, and repeating it
       # here would make this suite depend on `scripts/lib/bounded.sh` on the runner. The name is pinned —
@@ -739,6 +755,18 @@ if [ -s "$TMP/greenarm.sh" ] && grep -q 'MERGE_AUTHORITY.*rail' "$TMP/greenarm.s
     echo "  ✅ GREEN+gate: the squash merge path is UNCHANGED (no worker detour)"; PASS=$((PASS+1))
   else
     echo "  ❌ GREEN+gate: tspy=[$(tr '\n' ';' < "$TMP/g.tspy")] spy=[$(tr '\n' ';' < "$TMP/g.spy")] — gate authority must merge directly as before"; FAIL=$((FAIL+1))
+  fi
+  drive_green gate 'pipeline-compliance' ai-review-gate PASS 'Closes #123'
+  if grep -q 'wt-merge-1765' "$TMP/g.tspy" && ! grep -q -- '--squash' "$TMP/g.spy"; then
+    echo "  ✅ GREEN+gate closing PR goes through the landing worker"; PASS=$((PASS+1))
+  else
+    echo "  ❌ GREEN+gate closing PR bypassed the landing worker"; FAIL=$((FAIL+1))
+  fi
+  drive_green gate 'pipeline-compliance' ai-review-gate PASS 'Refs #123' 'Closes #123'
+  if grep -q -- '--squash' "$TMP/g.spy" || [ "$(rg -c -- '--json body ' "$TMP/g.spy")" != 2 ]; then
+    echo "  ❌ GREEN+gate merged after closure scope changed"; FAIL=$((FAIL+1))
+  else
+    echo "  ✅ GREEN+gate stops when closure scope changes before merge"; PASS=$((PASS+1))
   fi
   drive_green gate 'pipeline-compliance' '' ''
   if ! grep -q -- '--squash' "$TMP/g.spy" && grep -q 'GREEN merge blocked by surface-policy' "$TMP/g.log"; then
@@ -1044,7 +1072,11 @@ if [ -s "$TMP/pendingarm.sh" ] && bash -n "$TMP/pendingarm.sh" 2>/dev/null; then
     : > "$TMP/g.spy"; : > "$TMP/g.log"
     ( PR=1767; OR=daniel-ospina/agent-infra; MERGE_AUTHORITY="$1"; LOG="$TMP/g.log"; O="$TMP/gO"
       if [ $# -ge 2 ]; then SURF_VERDICT="$2"; else SURF_VERDICT="PASS"; fi
-      gh()   { echo "GH $*" >> "$TMP/g.spy"; return 0; }
+      gh() {
+        echo "GH $*" >> "$TMP/g.spy"
+        case "$*" in *'--json autoMergeRequest '*) printf 'off\n' ;; esac
+        return 0
+      }
       gh_bounded() { gh "$@"; }   # the shipped arms read/merge through the bound (agent-infra#2028)
       # shellcheck disable=SC1090
       . "$TMP/pendingarm.sh" ) >/dev/null 2>&1
@@ -1056,22 +1088,10 @@ if [ -s "$TMP/pendingarm.sh" ] && bash -n "$TMP/pendingarm.sh" 2>/dev/null; then
     echo "  ❌ PENDING+rail: spy=[$(tr '\n' ';' < "$TMP/g.spy")] log=[$(tr '\n' ';' < "$TMP/g.log")] — arming --auto on a rail repo bypasses the rail"; FAIL=$((FAIL+1))
   fi
   _drive_pending gate
-  if grep -q -- '--auto' "$TMP/g.spy"; then
-    echo "  ✅ PENDING+gate: --auto IS armed (tortoise's behaviour unchanged)"; PASS=$((PASS+1))
+  if ! grep -Eq -- ' --auto( |$)|enablePullRequestAutoMerge' "$TMP/g.spy" && grep -q 'landing-time closure check' "$TMP/g.log"; then
+    echo "  ✅ PENDING+gate waits for the landing-time closure check"; PASS=$((PASS+1))
   else
-    echo "  ❌ PENDING+gate: spy=[$(tr '\n' ';' < "$TMP/g.spy")] — gate repos must arm --auto exactly as before"; FAIL=$((FAIL+1))
-  fi
-  _drive_pending gate ''
-  if ! grep -q -- '--auto' "$TMP/g.spy" && grep -q 'PENDING auto-merge blocked by surface-policy' "$TMP/g.log"; then
-    echo "  ✅ PENDING+gate (SURF_VERDICT empty): --auto is blocked fail-closed"; PASS=$((PASS+1))
-  else
-    echo "  ❌ PENDING+gate (SURF_VERDICT empty): spy=[$(tr '\n' ';' < "$TMP/g.spy")] log=[$(tr '\n' ';' < "$TMP/g.log")] — empty SURF_VERDICT must block --auto"; FAIL=$((FAIL+1))
-  fi
-  _drive_pending gate 'HOLD_MISSING_CHECK'
-  if ! grep -q -- '--auto' "$TMP/g.spy" && grep -q 'PENDING auto-merge blocked by surface-policy' "$TMP/g.log"; then
-    echo "  ✅ PENDING+gate (HOLD_MISSING_CHECK): --auto is blocked fail-closed"; PASS=$((PASS+1))
-  else
-    echo "  ❌ PENDING+gate (HOLD_MISSING_CHECK): spy=[$(tr '\n' ';' < "$TMP/g.spy")] log=[$(tr '\n' ';' < "$TMP/g.log")] — HOLD_MISSING_CHECK must block --auto"; FAIL=$((FAIL+1))
+    echo "  ❌ PENDING+gate can arm an unattended merge"; FAIL=$((FAIL+1))
   fi
 else
   echo "  ❌ could not extract a valid PENDING arm from orch-loop.sh"; FAIL=$((FAIL+1))
