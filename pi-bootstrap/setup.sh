@@ -1404,7 +1404,7 @@ fi
 # owner_question_watch.py (#4994): the outbound-only Mac owner-question watcher/reply relay; the
 # Mac invokes it as `owner_question_watch.py reply --receipt-id …`, so a farm-only box needs it at
 # `$DEST/scripts/fleet/owner_question_watch.py` (standalone, no sibling imports).
-fleet_tools=(liveness.py codex_rate_limit.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py remote_dispatch.py dispatch_preflight.py fleet_snapshot.py outcome_canary.py successor_preflight.py t3_claim_sync.py owner_question_watch.py owner_question_workspace.py codex_owner_question_hook.py antigravity_owner_question_hook.py)
+fleet_tools=(liveness.py codex_rate_limit.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py remote_dispatch.py dispatch_preflight.py fleet_snapshot.py outcome_canary.py successor_preflight.py t3_claim_sync.py owner_question_watch.py owner_question_workspace.py codex_owner_question_hook.py antigravity_owner_question_hook.py owner_question_canary.py)
 mkdir -p "$DEST/scripts/fleet"
 tools_copied=0
 tool_names=""
