@@ -333,3 +333,46 @@ exposes `tailscale_serve_reachable` and `tailscale_serve_url`.
 | `pi-cell-1` | `t3@0.1.16` active, `pi` enabled | T3 Connect (QUIC) | Yes (`eligible: true`) |
 | `pi-cell-5` | `t3@0.1.16` active, `pi` enabled | T3 Connect (QUIC) | Yes (`eligible: true`) |
 | `pi-cell-2..4` | `t3@0.1.16` active, `pi` enabled | Tailscale Serve HTTPS (`tail31cb1d.ts.net`) | Yes (`eligible: true`) |
+
+## Ordinary-thread attention sweep (#5148)
+
+The sweep examines completed and interrupted turns on human-created web or mobile
+threads after five quiet minutes. This positive origin check excludes harness and
+agent-created lanes, with an explicit managed-thread exclusion when an inventory is
+available. #5085 owns managed-lane dispositions and continuation accounting.
+
+| Observation | Disposition |
+|---|---|
+| Open owner receipt, pending T3 input, background work, watched PR, or explicit external wait | Leave with the current owner |
+| Unsubmitted explicit approval or decision ask | Candidate for sidebar visibility |
+| Routine bug, filing, or cleanup ask | Candidate for existing AUTO_DO triage |
+| Explicit remaining work | Candidate for authorization and dependency verification |
+| Independently verified completion | Eligible for quiet disposition by the settlement owner |
+| Incomplete reads or ambiguous text | Abstain |
+
+Use deterministic rules and the shared question classifier. A missed gate should
+surface the existing thread by pinning, unsnoozing, and marking it unread. A
+correction message would start the same unsafe send path as a continuation. Routine
+candidates require the existing owner-question flow. Completion requires
+run-bound evidence from the objective verifier.
+
+Keep one durable continuation reservation per original objective and its accepted
+scope. Ordinary threads should use the same continuation primitive as #5085 once
+its scope includes them. T3 currently turns a send into an answer if a question
+appears before delivery, and its organizer accepts no expected run revision.
+Readback can detect a race after an operation, but cannot prevent it. The sweep
+therefore emits observations only until T3 can enforce the write preconditions and
+provide unread readback.
+
+The operational target is a dedicated five-minute Mac launchd tick with bounded
+thread pages and message tails. Persist progress under the local agent state
+directory, separately from owner-question receipts and with a single writer. A
+failed or stale observation must remain eligible for reinspection.
+
+Run one read-only page with `python3 tools/fleet/attention_sweep.py`. It uses
+the existing T3 MCP and canonical receipt configuration, with up to 20 thread
+summaries and four messages per candidate. Pass `--cursor` with the returned
+`nextCursor` for a subsequent page and `--managed-thread` for each known managed
+thread ID. A partial page reports unknown observations or unattributed receipts and returns
+exit 3 without an advance cursor. A batch outage or changed thread identity returns exit 3 without a
+cursor.

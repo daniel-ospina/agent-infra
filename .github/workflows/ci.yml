@@ -1660,6 +1660,22 @@ jobs:
         # (provenance).
         run: '! grep -rE ''/Users/danielospina/swarm/operations/coordination'' skills/ extensions/ scripts/'
 
+  attention-sweep:
+    # A separate bounded job keeps verify's 359-minute step budget intact.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: '3.12'
+      - name: Attention sweep synthetic tests
+        # The local stdlib fixture suite takes under one second. Allow four
+        # minutes for runner contention and a red step timeout on a hang.
+        timeout-minutes: 4
+        run: python3.12 tools/fleet/attention_sweep.test.py
+
   orphan-pool-gate:
     # ⛔ ITS OWN JOB, NOT A STEP IN `verify` — AND THE REASON IS THE BOUND, NOT TASTE (#1142, the
     # #2723/#3121 precedent below applied a second time). This suite was written as a `verify` step
