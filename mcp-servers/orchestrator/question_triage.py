@@ -5879,13 +5879,53 @@ def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = N
     return out
 
 
+def _short_option_summary(text: str, limit: int = 96) -> str:
+    clean = " ".join((text or "").split()).strip()
+    if len(clean) <= limit:
+        return clean
+    first = re.split(r"(?<=[.!?])\s+|;\s+", clean, maxsplit=1)[0].strip()
+    if 16 <= len(first) <= limit:
+        return first
+    cut = clean[:limit].rsplit(" ", 1)[0].rstrip(",;:-–—")
+    return (cut or clean[:limit]).rstrip() + "..."
+
+
+def _reply_instruction(brief: Dict[str, Any], reply_tokens: List[str]) -> str:
+    gate_type = _as_text(brief.get("gate_type"))
+    criteria = _as_text(brief.get("criteria"))
+    validation_plan = _as_text(brief.get("validation_plan"))
+    options = brief.get("options")
+    if gate_type == "criteria_check" or ((criteria or validation_plan) and not options):
+        return "Reply 'Approve criteria' or say what to change."
+    if len(reply_tokens) >= 2:
+        return "Reply %s." % " or ".join("'%s'" % t for t in reply_tokens[:4])
+    return ""
+
+
 def format_brief(brief: Dict[str, Any], *, receipt_id: str, banner: Optional[str] = None) -> str:
     lines = ["# %s" % _as_text(brief.get("title")), ""]
     if banner:
         lines += [banner, ""]
+    options = brief.get("options")
+    rec_text = _as_text(brief.get("recommendation"))
+    reply_tokens: List[str] = []
+    if rec_text:
+        lines.append("**Recommendation:** %s" % rec_text)
+    if isinstance(options, list) and options:
+        lines.append("**Quick options:**")
+        for i, opt in enumerate(options, 1):
+            label, desc, analysis = _option_parts(opt)
+            shown = label or "Option %d" % i
+            if shown not in reply_tokens:
+                reply_tokens.append(shown)
+            summary = _short_option_summary(desc or analysis)
+            lines.append("- **%s** — %s" % (shown, summary) if summary else "- **%s**" % shown)
+    reply_line = _reply_instruction(brief, reply_tokens)
+    if reply_line:
+        lines.append("**Reply:** %s" % reply_line)
+    lines += ["", "---", "", "## Breakdown", ""]
     lines.append("**Gate type:** %s" % _as_text(brief.get("gate_type")))
     lines += ["", "## Context", _as_text(brief.get("context")), ""]
-    options = brief.get("options")
     if isinstance(options, list) and options:
         lines.append("## Options")
         for i, opt in enumerate(options, 1):
@@ -5909,7 +5949,6 @@ def format_brief(brief: Dict[str, Any], *, receipt_id: str, banner: Optional[str
         lines.append("")
     lines += ["## Research and contradiction check",
               _as_text(brief.get("research_and_contradiction_check")), ""]
-    lines += ["## Recommendation", _as_text(brief.get("recommendation")), ""]
     if _as_text(brief.get("why_human")):
         lines += ["## Why human judgment remains", _as_text(brief.get("why_human")), ""]
     if _as_text(brief.get("tortoise_decision_id")):
@@ -5954,7 +5993,7 @@ _CLOSED_DECISION_SENT_RE = re.compile(
     re.I,
 )
 _STATUS_PROGRESS_LEAD = re.compile(
-    r"\b\d+\s+(?:passed|passing|green|failed|skipped|tests?)\b"
+    r"(?<![.\d\w])\d+\s+(?:passed|passing|green|failed|skipped|tests?)\b"
     r"|\ball\s+green\b"
     r"|\bdeploy(?:ed|ment)?\s+(?:succeeded|finished|is\s+live|complete)\b"
     r"|\b(?:review|audit|check|checks|pass|verification|migration|build|test|tests|run)\s+"
@@ -6266,45 +6305,76 @@ def _content_overlap_ok(source: str, rendered: str) -> bool:
 _REPLY_PROMPT_RE = re.compile(r"\bReply\s+['\"]", re.I)
 
 
+def _strip_verified_brief_evidence(text: str, brief: Optional[Dict[str, Any]]) -> str:
+    """Mask only verbatim Evidence text matching a stored brief so #5164 never weakens mixed-status detection."""
+    if not isinstance(brief, dict):
+        return text
+    ev_raw = _as_text(brief.get("research_and_contradiction_check"))
+    if not ev_raw:
+        return text
+    words = ev_raw.split()
+    if not words:
+        return text
+    ev_pat = r"\s+".join(re.escape(w) for w in words)
+    out = re.sub(r"(?im)(^Evidence:[ \t]*)" + ev_pat, r"\1", text)
+    out = re.sub(r"(?im)(^##[ \t]+Research and contradiction check[ \t]*\n+[ \t]*)" + ev_pat, r"\1", out)
+    return out
+
+
 def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
                   ux_prototype_required: bool = False) -> str:
-    """Compact, self-contained mobile decision reminder that REUSES a stored brief (#4979/#4988)."""
+    """Phone-first decision reminder with full breakdown below `---` (#4979/#4988/#5168)."""
     brief = brief or {}
     title = _as_text(brief.get("title") or brief.get("question"))
     context = _as_text(brief.get("context"))
     if not title:
         title = context or "A decision needs your call"
-    lines = [title]
-    if context and context.lower() != title.lower():
-        lines.append("Context: " + context)
-    evidence = _as_text(brief.get("research_and_contradiction_check"))
-    if evidence:
-        lines.append("Evidence: " + evidence)
-    gate_type = _as_text(brief.get("gate_type"))
     options = brief.get("options")
-    criteria = _as_text(brief.get("criteria"))
-    validation_plan = _as_text(brief.get("validation_plan"))
     reply_tokens: List[str] = []
-    if criteria:
-        lines.append("Criteria: " + criteria)
-    if validation_plan:
-        lines.append("Validation plan: " + validation_plan)
+    quick_lines: List[str] = []
+    full_opt_lines: List[str] = []
     if isinstance(options, list) and options:
         for i, opt in enumerate(options, 1):
             label, consequence = _option_label_and_consequence(opt, i)
             if label not in reply_tokens:
                 reply_tokens.append(label)
-            lines.append("- %s: %s" % (label, consequence) if consequence else "- %s" % label)
+            _, desc, analysis = _option_parts(opt)
+            short = _short_option_summary(desc or analysis or consequence)
+            quick_lines.append("- %s: %s" % (label, short) if short else "- %s" % label)
+            full_opt_lines.append("- %s: %s" % (label, consequence) if consequence else "- %s" % label)
+    lines = [title]
     recommendation = _as_text(brief.get("recommendation"))
     if recommendation:
         lines.append("Recommendation: " + recommendation)
+    if quick_lines:
+        lines.append("Quick options:")
+        lines.extend(quick_lines)
+    reply_line = _reply_instruction(brief, reply_tokens)
+    if reply_line:
+        lines.append(reply_line)
+
+    breakdown: List[str] = []
+    if context and context.lower() != title.lower():
+        breakdown.append("Context: " + context)
+    evidence = _as_text(brief.get("research_and_contradiction_check"))
+    if evidence:
+        breakdown.append("Evidence: " + evidence)
+    criteria = _as_text(brief.get("criteria"))
+    validation_plan = _as_text(brief.get("validation_plan"))
+    if criteria:
+        breakdown.append("Criteria: " + criteria)
+    if validation_plan:
+        breakdown.append("Validation plan: " + validation_plan)
+    if full_opt_lines:
+        breakdown.extend(full_opt_lines)
     why_human = _as_text(brief.get("why_human"))
     if why_human:
-        lines.append("Why your call: " + why_human)
-    if gate_type == "criteria_check" or ((criteria or validation_plan) and not options):
-        lines.append("Reply 'Approve criteria' or say what to change.")
-    elif len(reply_tokens) >= 2:
-        lines.append("Reply %s." % " or ".join("'%s'" % t for t in reply_tokens[:4]))
+        breakdown.append("Why your call: " + why_human)
+    if breakdown:
+        if recommendation or quick_lines:
+            lines += ["", "---", "", "## Breakdown"] + breakdown
+        else:
+            lines.extend(breakdown)
     # Keep agent/tool preparation instructions strictly in structured metadata
     # (`ux_prototype_action`), never inside visible user-facing reminder text (#4991).
     _ = ux_prototype_required
@@ -6371,7 +6441,8 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
     has_pending = _has_active_pending_ask(t)
     has_ask = bool(has_pending or "?" in t or _ROUTINE_DISPATCH_ASK.search(t)
                    or _REPLY_PROMPT_RE.search(t))
-    if has_ask and has_pending and _STATUS_PROGRESS_LEAD.search(t):
+    status_scan_text = _strip_verified_brief_evidence(t, brief)
+    if has_ask and has_pending and _STATUS_PROGRESS_LEAD.search(status_scan_text):
         failures.append({
             "code": "mixed_status_and_decision", "field": "reminder",
             "message": "status progress (e.g. test counts or deploy status) is mixed with a pending owner ask",
