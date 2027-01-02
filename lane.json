@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18068.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17970-compaction-hooks"
+    },
+    {
+      "kind": "sha",
+      "value": "edb9083cfa0c82ea2e4d5d65e29224c5c120a116"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18068"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 52,
+  "ended_at": 1798857727,
+  "exit_code": 0,
+  "heartbeat_at": 1798857727,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-18068-1798857675-p3284409-17987faa",
+  "lease_until": 1798894327,
+  "pid": 3284409,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798857675,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18068",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18068"
+}
