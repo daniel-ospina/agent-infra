@@ -4283,11 +4283,11 @@ stampable_backup() (
     local p="$1" _gd="$5" _bk="" prior rc=0
     if ! backup_before_removal "$p" "$2" "$3" "$4"; then
         rc=1
-    elif ! payload_stamp "$p" "$_bk" "$_gd" >/dev/null; then
+    elif ! payload_stamp "$p" "$_bk" "$_gd" "$4" >/dev/null; then
         rc=2
     else
         if prior="$(equivalent_backup "$_bk")" && [ -n "$prior" ] &&
-                payload_stamp "$p" "$prior" "$_gd" >/dev/null; then
+                payload_stamp "$p" "$prior" "$_gd" "$4" >/dev/null; then
             discard_unstampable_backup "$_bk" || {
                 log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
                 return 1
@@ -6422,10 +6422,20 @@ tree, backup, admin = map(os.fsencode, sys.argv[1:4])
 visit(tree)
 if backup:
     visit(backup)
-visit(os.path.join(admin, b"index"))
 visit(os.path.join(admin, b"HEAD"))
+index = os.path.join(admin, b"index")
+admin_before = os.lstat(admin)
+try:
+    os.lstat(index)
+except FileNotFoundError:
+    if (sys.argv[5] != "interrupted-add" or not stat.S_ISDIR(admin_before.st_mode)
+            or metadata(os.lstat(admin)) != metadata(admin_before)):
+        raise
+    digest.update(b"index:absent")
+else:
+    visit(index)
 print(digest.hexdigest())
-' "$1" "${2%/*}" "$3" "${REAP_WT_PAYLOAD_STAMP_MAX_BYTES-134217728}" 2>/dev/null
+' "$1" "${2%/*}" "$3" "${REAP_WT_PAYLOAD_STAMP_MAX_BYTES-134217728}" "$4" 2>/dev/null
 }
 
 remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
@@ -6460,20 +6470,21 @@ remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
         REMOVE_SKIP_VERDICT=live-refound
         [ "$census" = held ] || census=unreadable
         log "REMOVE-SKIP $path post-move handle census: $census"
-    elif ! before="$(payload_stamp "$isolated" "$5" "$gd")" || [ -z "$before" ] ||
+    elif ! before="$(payload_stamp "$isolated" "$5" "$gd" "$4")" || [ -z "$before" ] ||
             ! backup_recheck "$isolated" "$5"; then
         REMOVE_SKIP_VERDICT=backup-changed
         log "REMOVE-SKIP $path isolated checkout differs from backup or unreadable"
     elif head_recheck "$isolated" "$2" "$3"; then
-        if ! after="$(payload_stamp "$isolated" "$5" "$gd")" || [ "$before" != "$after" ]; then
+        if ! after="$(payload_stamp "$isolated" "$5" "$gd" "$4")" || [ "$before" != "$after" ]; then
             REMOVE_SKIP_VERDICT=backup-changed
             log "REMOVE-SKIP $path payload changed during verification or unreadable"
         elif ! census="$(forced_handle_census "$isolated" "$gd")" || [ "$census" != clear ]; then
             REMOVE_SKIP_VERDICT=live-refound
             [ "$census" = held ] || census=unreadable
             log "REMOVE-SKIP $path pre-remove handle census: $census"
-        elif ! final_stamp="$(payload_stamp "$isolated" "$5" "$gd")" ||
-                [ "$before" != "$final_stamp" ] || ! head_recheck "$isolated" "$2" "$3"; then
+        elif ! head_recheck "$isolated" "$2" "$3" ||
+                ! final_stamp="$(payload_stamp "$isolated" "$5" "$gd" "$4")" ||
+                [ "$before" != "$final_stamp" ]; then
             REMOVE_SKIP_VERDICT=backup-changed
             log "REMOVE-SKIP $path payload changed during final census or unreadable"
         elif run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
@@ -7294,7 +7305,7 @@ run() {
                     if [ "$_need_bk" = 1 ]; then
                         if ! _gd="$(tb_timeout 1 "$GIT_BIN" -C "$p" rev-parse --path-format=absolute --git-dir)" ||
                                 [ "${_gd%/*}" != "$COMMON_DIR/worktrees" ] ||
-                                ! payload_stamp "$p" "" "$_gd" >/dev/null; then
+                                ! payload_stamp "$p" "" "$_gd" "$reason" >/dev/null; then
                             REMOVE_SKIP_VERDICT=backup-changed
                             log "REMOVE-SKIP $p payload exceeds stamp limit or unreadable"
                             rc=2

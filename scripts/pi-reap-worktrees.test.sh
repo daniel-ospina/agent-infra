@@ -1595,6 +1595,14 @@ if [ "$1" = -C ] && [ ! -e "$INJECTED" ] &&
         unmerged:ls-files:*:"$MOVING_WT")
             "$REAL_GIT_BIN" -C "$2" update-index --index-info <"$INJECTED.stages"
             : >"$INJECTED" ;;
+        index-published:rev-parse:HEAD:*/.pi-reap.*/checkout)
+            if [ -f "$INJECTED.compared" ]; then
+                gd="$("$REAL_GIT_BIN" -C "$2" rev-parse --absolute-git-dir)"
+                mv "${INJECTED%/*}/saved-index" "$gd/index"
+                : >"$INJECTED"
+            else
+                : >"$INJECTED.compared"
+            fi ;;
         late-*:diff:--cached:*/.pi-reap.*/checkout)
             printf '%s\n' "$2" >"$INJECTED.tmp"
             mv "$INJECTED.tmp" "$INJECTED.ready"
@@ -1799,14 +1807,20 @@ for class in interrupted-add abandoned-wip; do
         assert_eq "$("$REAL_GIT" -C "$WT" show :base.txt 2>/dev/null)" staged "$ENV index preserved"
     done
 
-    for race in loose .ignored lock isolated interrupt open-fd admin-fd late-file late-admin late-transfer late-reuse late-swap late-write late-mmap late-head unreadable partial-map; do
-        case "$class:$race" in abandoned-wip:lock|abandoned-wip:interrupt) continue ;; esac
+    for race in loose .ignored lock isolated interrupt open-fd admin-fd late-file late-admin late-transfer late-reuse late-swap late-write late-mmap late-head index-published unreadable partial-map; do
+        case "$class:$race" in abandoned-wip:lock|abandoned-wip:interrupt|abandoned-wip:index-published) continue ;; esac
         ENV="G4342-$class-$race"; REPO="$(mk_repo "$ENV")"
         WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
         printf '.ignored\n' >>"$REPO/.git/info/exclude" || exit 1
         printf 'partial\n' >"$WT/base.txt" || exit 1
         if [ "$class" = interrupted-add ]; then
             printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
+        fi
+        if [ "$race" = index-published ]; then
+            index="$REPO/.git/worktrees/$ENV-wt/index"
+            blob="$(printf 'staged after backup\n' | "$REAL_GIT" -C "$WT" hash-object -w --stdin)" || exit 1
+            "$REAL_GIT" -C "$WT" update-index --cacheinfo "100644,$blob,base.txt" || exit 1
+            mv "$index" "$T/$ENV/saved-index" || exit 1
         fi
         census="$forced_proc"
         race_reaper="$REAPER"
@@ -1954,6 +1968,9 @@ with open(path, "r+b") as f, mmap.mmap(f.fileno(), 0, flags=mmap.MAP_SHARED,
             assert_contains "$(cat "$T/$ENV/reap.log")" "REMOVE-SKIP $WT $census_phase handle census: $expected_census" "$ENV refusal logged"
         elif [ "$race" = lock ]; then
             assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" reserved "$ENV replacement lock survives"
+        elif [ "$race" = index-published ]; then
+            assert_contains "$OUT" "backup-changed" "$ENV final comparison veto"
+            assert_eq "$("$REAL_GIT" -C "$WT" show :base.txt 2>/dev/null)" "staged after backup" "$ENV newly published index survives"
         elif [ "$race" = late-write ] || [ "$race" = late-mmap ] || [ "$race" = late-head ]; then
             assert_contains "$OUT" "backup-changed" "$ENV final comparison veto"
             assert_contains "$(cat "$T/$ENV/reap.log")" "REMOVE-SKIP $WT payload changed during final census or unreadable" "$ENV refusal logged"
@@ -5295,6 +5312,7 @@ ENV=A28h; REPO="$(mk_repo $ENV)"
 WT="$(add_named_wt "$REPO" "$ENV-stale" feat/2608-tm)"
 printf 'partial\n' >"$WT/base.txt"            # an interrupted add reads dirty (files never written)
 ADMIN="$REPO/.git/worktrees/$ENV-stale"
+rm "$ADMIN/index" || exit 1
 printf 'initializing' >"$ADMIN/locked"         # git's own marker for an add that never returned
 # POSIX `touch -t` (not GNU-only `-d`): far enough in the past to clear any floor.
 touch -t 202001010000 "$ADMIN/locked"
