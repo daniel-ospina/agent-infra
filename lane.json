@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18064.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17829-talking-points-record-first"
+    },
+    {
+      "kind": "sha",
+      "value": "818be78e3d364ec4b2191d3f0de394917f306a50"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18064"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2336,
+  "ended_at": 1798855887,
+  "exit_code": 0,
+  "heartbeat_at": 1798855887,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-18064-1798853551-p1776467-cba1508e",
+  "lease_until": 1798892487,
+  "pid": 1776467,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798853551,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18064",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18064"
+}
