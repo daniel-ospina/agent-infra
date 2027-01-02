@@ -450,3 +450,199 @@ def test_install_preserves_symlink_and_existing_hooks(tmp_path):
     assert rc_u == 0 and un["removed"] is True
     assert hooks_link.is_symlink()
     assert json.loads(real_file.read_text()) == existing
+
+
+def test_5094_spilled_mcp_outputs_hydrated_safely(monkeypatch, tmp_path):
+    repo, rdir, _art = _setup_env(monkeypatch, tmp_path)
+    brief = _brief()
+    store = qt.ReceiptStore(root=str(rdir), remote="")
+    store.create({
+        "receipt_id": "oq-agy-spill-pin", "t3_thread_id": "mcp:thread-5094",
+        "human_gate": True, "brief_submitted": True, "brief": brief,
+        "t3_surface": {
+            "applicable": True, "ok": False, "pinned": False,
+            "native_action_required": {"tool": "t3_thread_organize", "thread_id": "mcp:thread-5094"},
+        },
+    })
+    store.create({
+        "receipt_id": "oq-agy-spill-unpin", "state": "ANSWERED",
+        "t3_thread_id": "mcp:thread-5094", "human_gate": True,
+        "brief_submitted": True, "brief": brief,
+        "t3_unpin_pending": True, "t3_unpin_pending_threads": ["mcp:thread-5094"],
+        "t3_surface": {
+            "applicable": True, "action": "unpin", "ok": False, "pinned": True,
+            "native_action_required": {
+                "tool": "t3_thread_organize", "thread_id": "mcp:thread-5094",
+                "thread_ids": ["mcp:thread-5094"],
+            },
+        },
+    })
+
+    conv = tmp_path / "brain" / "conv-5094"
+    logs = conv / ".system_generated" / "logs"
+    steps = conv / ".system_generated" / "steps"
+    logs.mkdir(parents=True)
+    steps.mkdir(parents=True)
+    (steps / "1").mkdir()
+    (steps / "2").mkdir()
+    (steps / "3").mkdir()
+    (steps / "4").mkdir()
+
+    submit_payload = {
+        "refused": False, "receipt_id": "oq-agy-spill-pin", "outcome": "persisted_pending_native_surface",
+        "t3_thread_id": "mcp:thread-5094", "surface_complete": False,
+        "visible_reply_contract": {
+            "preserve_option_labels": ["Retain indefinitely", "Delete after six months"],
+        },
+        "native_action_required": {"tool": "t3_thread_organize", "thread_id": "mcp:thread-5094"},
+        "t3_surface": {"applicable": True, "ok": False, "pinned": False},
+    }
+    (steps / "1" / "output.txt").write_text(
+        "Duration: 1.4s\n" + json.dumps({"content": [{"type": "text", "text": json.dumps(submit_payload)}]})
+    )
+    list_payload = {"threads": [{"threadId": "mcp:thread-5094", "pinned": True}]}
+    (steps / "2" / "output.txt").write_text(json.dumps(list_payload))
+    remind_payload = {"refused": False, "receipt_id": "oq-agy-spill-pin", "reminder": "ok"}
+    (steps / "3" / "output.txt").write_text("Output:\n" + json.dumps(remind_payload))
+    status_payload = {
+        "refused": False, "updated": True, "receipt_id": "oq-agy-spill-unpin",
+        "outcome": "transitioned_pending_native_unpin", "surface_complete": False,
+        "native_action_required": {
+            "tool": "t3_thread_organize", "thread_id": "mcp:thread-5094",
+            "thread_ids": ["mcp:thread-5094"],
+        },
+    }
+    (steps / "4" / "output.txt").write_text("Created At: 2027-01-01T00:00:00Z\n" + json.dumps(status_payload))
+
+    def ptr(n):
+        return (
+            "The tool's output was truncated due to being too long. "
+            f"You can find the full output in a file at {(steps / str(n) / 'output.txt').as_uri()}"
+        )
+
+    tp = logs / "transcript.jsonl"
+    valid_msg = qt.reminder_text(brief, receipt_id="oq-agy-spill-pin")
+    _write_jsonl(tp, [
+        {"source": "USER", "type": "USER_INPUT", "content": "decide"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "tortoise_rank_options", "args": {"decision": "d1"}},
+            {"name": "call_mcp_tool", "args": {
+                "ServerName": '"orchestrator"', "ToolName": '"owner_question"',
+                "Arguments": {"action": "submit_brief"},
+            }},
+            {"name": "call_mcp_tool", "args": {
+                "ServerName": '"t3-code"', "ToolName": '"tool_call"',
+                "Arguments": {"name": "t3_thread_list", "arguments": {"limit": 10}},
+            }},
+            {"name": "call_mcp_tool", "args": {
+                "ServerName": '"orchestrator"', "ToolName": '"owner_question"',
+                "Arguments": {"action": "remind"},
+            }},
+        ]},
+        {"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "{}"},
+        {"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": ptr(1)},
+        {"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": ptr(2)},
+        {"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": ptr(3)},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": valid_msg},
+    ])
+    res = hook.handle_stop({
+        "cwd": str(repo), "conversationId": "conv-5094", "transcriptPath": str(tp),
+        "terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+    })
+    assert res == {"decision": "allow"}, res
+    healed = store.get("oq-agy-spill-pin")
+    assert healed["t3_surface"]["pinned"] is True and healed["t3_surface"]["native"] is True
+    _, summary = hook.inspect_antigravity_turn(str(tp))
+    assert len(summary["submit_brief_results"]) == 1
+    assert len(summary["remind_results"]) == 1
+
+    # Spilled status payload is also parsed.
+    tp_st = logs / "transcript_status.jsonl"
+    _write_jsonl(tp_st, [
+        {"source": "USER", "type": "USER_INPUT", "content": "close"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "call_mcp_tool", "args": {
+                "ServerName": '"orchestrator"', "ToolName": '"owner_question"',
+                "Arguments": {"action": "status", "receipt_id": "oq-agy-spill-unpin", "state": "ANSWERED"},
+            }},
+        ]},
+        {"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": ptr(4)},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Closed."},
+    ])
+    b_st = hook.handle_stop({
+        "cwd": str(repo), "conversationId": "conv-5094-st", "transcriptPath": str(tp_st),
+        "terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+    })
+    assert b_st["decision"] == "continue" and "do NOT re-call status" in b_st["reason"], b_st
+
+    # Boundary checks: cross-conversation, symlink escape, traversal, and oversized file refused.
+    other_steps = tmp_path / "brain" / "other-conv" / ".system_generated" / "steps" / "9"
+    other_steps.mkdir(parents=True)
+    other_out = other_steps / "output.txt"
+    other_out.write_text(json.dumps(submit_payload))
+    assert hook._resolve_spilled_output(f"saved to: {other_out.as_uri()}", str(tp)) is None
+
+    sym_dir = steps / "5"
+    sym_dir.mkdir()
+    (sym_dir / "output.txt").symlink_to(other_out)
+    assert hook._resolve_spilled_output(f"saved to: {(sym_dir / 'output.txt').as_uri()}", str(tp)) is None
+
+    trav_url = f"file://{steps}/5/../../other-conv/.system_generated/steps/9/output.txt"
+    assert hook._resolve_spilled_output(f"saved to: {trav_url}", str(tp)) is None
+
+    big_dir = steps / "6"
+    big_dir.mkdir()
+    big_file = big_dir / "output.txt"
+    big_file.write_text("x" * (hook.MAX_SPILL_BYTES + 100))
+    assert hook._resolve_spilled_output(f"saved to: {big_file.as_uri()}", str(tp)) is None
+
+    # Unsubmitted decision ask with unrelated cross-conv spill still blocks.
+    tp_bad = logs / "transcript_bad.jsonl"
+    _write_jsonl(tp_bad, [
+        {"source": "USER", "type": "USER_INPUT", "content": "decide"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "call_mcp_tool", "args": {
+                "ServerName": '"orchestrator"', "ToolName": '"owner_question"',
+                "Arguments": {"action": "submit_brief"},
+            }},
+        ]},
+        {"source": "MODEL", "type": "GENERIC", "status": "DONE",
+         "content": f"The tool's output was truncated. file://{sym_dir}/output.txt"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE",
+         "content": "Should I retain the logs indefinitely or keep automatic deletion after six months?"},
+    ])
+    b_bad = hook.handle_stop({
+        "cwd": str(repo), "conversationId": "conv-5094-bad", "transcriptPath": str(tp_bad),
+        "terminationReason": "NO_TOOL_CALL", "continuationActive": False,
+    })
+    assert b_bad["decision"] == "continue", b_bad
+
+
+def test_5170_antigravity_hook_execution_telemetry(monkeypatch, tmp_path):
+    tel_file = tmp_path / "hook-telemetry.json"
+    monkeypatch.setenv("ORCH_HOOK_TELEMETRY_FILE", str(tel_file))
+    real_file = tmp_path / "antigravity-hooks.json"
+    real_file.write_text("{}")
+    script = os.path.abspath(hook.__file__)
+
+    chk0, rc0 = hook.install_hooks(str(real_file), script_path=script, check=True)
+    assert rc0 == 1 and chk0["execution"] == "unobserved"
+    assert chk0["execution_detail"]["status"] == "unobserved"
+
+    hook.install_hooks(str(real_file), script_path=script)
+    hook._record_hook_telemetry("antigravity", "stop", "allow", script_path=script)
+    assert stat.S_IMODE(tel_file.stat().st_mode) == 0o600
+    raw = tel_file.read_text()
+    assert "conversation" not in raw and "receipt" not in raw
+    chk1, rc1 = hook.install_hooks(str(real_file), script_path=script, check=True)
+    assert rc1 == 0 and chk1["execution"] == "observed"
+    assert chk1["execution_detail"]["matches_installed_sha256"] is True
+    assert chk1["execution_detail"]["events"]["stop"]["count"] == 1
+
+    # Stale binary sha reports stale_binary rather than observed.
+    data = json.loads(raw)
+    data["antigravity"]["script_sha256"] = "sha256:" + "0" * 64
+    tel_file.write_text(json.dumps(data))
+    chk2, _ = hook.install_hooks(str(real_file), script_path=script, check=True)
+    assert chk2["execution"] == "stale_binary"
+    assert chk2["execution_detail"]["matches_installed_sha256"] is False

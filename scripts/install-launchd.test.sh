@@ -288,6 +288,7 @@ mkfakehome() { # $1 = home dir
     mkstub "$1/.pi/agent/scripts/fleet/lane_liveness.py"
     mkstub "$1/.pi/agent/scripts/fleet/liveness.py"
     mkstub "$1/.pi/agent/scripts/fleet/owner_question_watch.py"
+    mkstub "$1/.pi/agent/scripts/fleet/owner_question_canary.py"
     mkdir -p "$1/swarm/.venv/bin"
     mkstub "$1/swarm/.venv/bin/python"
     mkdir -p "$1/Library/LaunchAgents"
@@ -534,6 +535,19 @@ assert_contains "$(cat "$OQW_INSTALLED")" "<string>Standard</string>" "owner-que
 assert_not_contains "$(cat "$OQW_INSTALLED")" "<key>StandardOutPath</key>" "owner-question-watch plist is self-logging (no StandardOutPath key, #5015)"
 assert_not_contains "$(cat "$OQW_INSTALLED")" "<key>StandardErrorPath</key>" "owner-question-watch plist is self-logging (no StandardErrorPath key, #5015)"
 assert_contains "$(cat "$OQW_INSTALLED")" "agent-infra-plist-version: 0.1.1" "owner-question-watch template carries version marker (#5015)"
+# #5170 — owner-question-canary rendered-plist content asserts (daily 08:15, self-logging, Standard).
+OQC_INSTALLED="$HOME1/Library/LaunchAgents/com.eldato.owner-question-canary.plist"
+assert_contains "$(cat "$OQC_INSTALLED")" "$HOME1/.pi/agent/scripts/fleet/owner_question_canary.py" "owner-question-canary plist rendered with fake HOME (farmed scripts/fleet path, #5170)"
+assert_eq "$(installed_program_args "$OQC_INSTALLED" | head -1)" "$HOME1/.pi/agent/scripts/fleet/owner_question_canary.py" "owner-question-canary plist execs the python driver directly as argv[0] (#5170)"
+assert_contains "$(cat "$OQC_INSTALLED")" "<string>--json</string>" "owner-question-canary plist passes --json (#5170)"
+assert_contains "$(cat "$OQC_INSTALLED")" "<key>StartCalendarInterval</key>" "owner-question-canary runs daily via StartCalendarInterval (#5170)"
+assert_contains "$(cat "$OQC_INSTALLED")" "<key>PATH</key>" "owner-question-canary plist carries explicit PATH (#5170)"
+assert_contains "$(cat "$OQC_INSTALLED")" "<key>HOME</key>" "owner-question-canary plist carries explicit HOME (#5170)"
+assert_contains "$(cat "$OQC_INSTALLED")" "<string>Standard</string>" "owner-question-canary plist sets Standard ProcessType (#5170)"
+assert_not_contains "$(cat "$OQC_INSTALLED")" "<key>RunAtLoad</key>" "owner-question-canary plist does not set RunAtLoad (#5170)"
+assert_not_contains "$(cat "$OQC_INSTALLED")" "<key>StandardOutPath</key>" "owner-question-canary plist is self-logging (no StandardOutPath key, #5170)"
+assert_not_contains "$(cat "$OQC_INSTALLED")" "<key>StandardErrorPath</key>" "owner-question-canary plist is self-logging (no StandardErrorPath key, #5170)"
+assert_contains "$(cat "$OQC_INSTALLED")" "agent-infra-plist-version: 0.1.0" "owner-question-canary template carries version marker (#5170)"
 assert_contains "$(cat "$DBW_INSTALLED")" "$HOME1/.pi/agent/scripts/checkout-hygiene/deepseek-balance-watch.sh" "balance-watch plist rendered with fake HOME (#476)"
 assert_contains "$(cat "$DBW_INSTALLED")" "agent-infra-plist-version: 0.1.0" "balance-watch template carries version marker"
 # #476 — the balance poller is the SINGLE restore authority: must run every
@@ -763,7 +777,7 @@ else
     # invariant instead of relying on the exit code alone.
     assert_eq "$GATED_INSTALLED1" "$GATED_TEMPLATES1" "every {{TORTOISE_REPO}}-gated template installed, or none did"
 fi
-assert_eq "$BOOTSTRAP_COUNT1" "$((13 + GATED_INSTALLED1))" "fresh install bootstraps only active jobs (13 always-installable on a non-swarm host: provider-latency-tripwire + fleet-cost-weekly + pi-session-reaper + balance-watch + pi-task-session-prune + pi-cache-reap + lane-liveness + owner-question-watch (#5015) + objective-reminder + ci-runner-gate + the #1862-restored pi-reap-orphans + controller-watchdog (#2303) + worker-supply (#2700); corruption-canary retired in #4966; pr-doctor is one of the FOUR {{TORTOISE_REPO}}-gated templates above, NOT always-installable, so a list that names it here is off by one the moment someone follows it)"
+assert_eq "$BOOTSTRAP_COUNT1" "$((14 + GATED_INSTALLED1))" "fresh install bootstraps only active jobs (14 always-installable on a non-swarm host: provider-latency-tripwire + fleet-cost-weekly + pi-session-reaper + balance-watch + pi-task-session-prune + pi-cache-reap + lane-liveness + owner-question-watch (#5015) + owner-question-canary (#5170) + objective-reminder + ci-runner-gate + the #1862-restored pi-reap-orphans + controller-watchdog (#2303) + worker-supply (#2700); corruption-canary retired in #4966; pr-doctor is one of the FOUR {{TORTOISE_REPO}}-gated templates above, NOT always-installable, so a list that names it here is off by one the moment someone follows it)"
 # #1949 (rebased onto #2006; re-keyed after review): name the two gated JOBS, so an ambient
 # `TORTOISE_REPO` fails with its cause instead of being absorbed by the derived count above.
 # ⛔ The guard must be `GATED_VISIBLE1` (derived from the FILESYSTEM), never `GATED_INSTALLED1`:
@@ -2675,7 +2689,7 @@ done
 SCRIPT_TARGETS_BAD=""
 for _s in scripts/orchestrator-harness/ai-drainer.sh scripts/orchestrator-harness/multi-repo-controller.sh \
           scripts/orchestrator-harness/watchdog-loop.sh scripts/checkout-hygiene/deepseek-balance-watch.sh \
-          scripts/fleet-cost-weekly.sh tools/fleet/lane_liveness.py tools/fleet/owner_question_watch.py scripts/objective-reminder.sh \
+          scripts/fleet-cost-weekly.sh tools/fleet/lane_liveness.py tools/fleet/owner_question_watch.py tools/fleet/owner_question_canary.py scripts/objective-reminder.sh \
           scripts/pi-cache-reap.sh scripts/pi-reap-orphans.sh scripts/pi-reap-idle.sh \
           scripts/pi-task-session-prune.sh scripts/checkout-hygiene/provider-latency-tripwire.sh \
           scripts/orchestrator-harness/worker-supply.sh scripts/ci_runner_gate.sh \

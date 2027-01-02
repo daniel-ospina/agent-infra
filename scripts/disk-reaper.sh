@@ -4265,7 +4265,22 @@ reap_logs() {
 # ── the pass ────────────────────────────────────────────────────────────────────────────────────
 MODE_TEXT=dry-run; is_dry || MODE_TEXT=apply
 acquire_lock
-: >"$LOG" 2>/dev/null || true
+# A previous root pass may own this disposable per-pass log. Publish a new private inode
+# as the service user under the pass lock. Never truncate a link target or chown a tree.
+if [ "$SIZE_TRIGGER" = 1 ] && [ "$LOG" = "$STATE_DIR/disk-reaper-cache.log" ]; then
+    if [ -L "$LOG" ] || { [ -e "$LOG" ] && [ ! -f "$LOG" ]; }; then
+        printf '%s: refusing unsafe cache log %s\n' "$SCRIPT_NAME" "$LOG" >&2
+        exit 3
+    fi
+    if ! fresh_log="$(mktemp "$STATE_DIR/.disk-reaper-cache.log.XXXXXX")" ||
+       ! mv -f -- "$fresh_log" "$LOG"; then
+        [ -z "$fresh_log" ] || rm -f -- "$fresh_log"
+        printf '%s: cannot publish cache log %s\n' "$SCRIPT_NAME" "$LOG" >&2
+        exit 3
+    fi
+else
+    : >"$LOG" 2>/dev/null || true
+fi
 # ⛔ THE FALLBACK'S OWN LOCK IS NOT THE ONLY ONE THAT MATTERS (#2443 review): a pass that started
 # while the configured dir was writable may still be running and holding THAT lock. Runs for EVERY pass
 # (see check_peer_locks' own docblock — a healthy pass takes the configured lock and a fallback pass the

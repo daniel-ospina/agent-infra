@@ -8975,6 +8975,42 @@ def _cwd_is_unreadable(monkeypatch):
     monkeypatch.setattr(os, "getcwd", boom)
 
 
+@pytest.mark.parametrize("origin, launchd, expected", [
+    (_REPO_A, "1", True),
+    (_REPO_B, "1", False),
+    (_REPO_A, "", False),
+])
+def test_launchd_checkout_fallback_requires_matching_origin(
+    monkeypatch, tmp_path, origin, launchd, expected
+):
+    denied = str(tmp_path / "Documents" / _REPO_A.split("/")[1])
+    safe = _checkout(tmp_path, _REPO_A.split("/")[1], origin)
+    original = pr._origin_slug
+
+    def origin_for(path):
+        if path == denied:
+            return "", "Operation not permitted"
+        return original(path)
+
+    monkeypatch.setattr(pr, "_origin_slug", origin_for)
+    _cwd_is_unreadable(monkeypatch)
+    slug, checkout, _, why = pr.resolve_repo(
+        explicit=_REPO_A, checkout_hint=denied,
+        env={"HOME": str(tmp_path), "REPO": denied, "PR_DOCTOR_LAUNCHD": launchd},
+    )
+    assert slug == _REPO_A
+    assert checkout == (str(safe) if expected else "")
+    if expected:
+        assert why == ""
+        slug, checkout, _, why = pr.resolve_repo(
+            env={"OR": _REPO_A, "REPO": denied, "HOME": str(tmp_path),
+                 "PR_DOCTOR_LAUNCHD": launchd},
+        )
+        assert (slug, checkout, why) == (_REPO_A, str(safe), "")
+    else:
+        assert "Operation not permitted" in why
+
+
 def test_an_unreadable_cwd_does_not_kill_a_pass_REPO_already_proved(monkeypatch, tmp_path):
     """ARM 1 (the launchd shape): `REPO` proves the repo AND `os.getcwd()` raises ⇒ the pass runs.
 

@@ -174,6 +174,10 @@ age_rc_install() { # <install-dir> — make a fixture install read IDLE
 }
 mkdir -p "$T/scratch/rc/gh-runner-fixture/bin" "$T/scratch/rc/shared"
 : >"$T/scratch/rc/gh-runner-fixture/bin/Runner.Listener"
+# Unrelated runners on the test host are unknown consumers of a shared cache.
+printf '%s\n' '#!/bin/sh' 'echo " 1 /sbin/init"' >"$T/fixture-ps"
+chmod +x "$T/fixture-ps"
+export REAP_RC_PS_BIN="$T/fixture-ps"
 age_rc_install "$T/scratch/rc/gh-runner-fixture"
 DISK_REAPER_RUNNER_CACHE_GLOBS="$T/scratch/rc/gh-runner-*"
 DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS="$T/scratch/rc/shared"
@@ -3760,12 +3764,35 @@ assert_absent "$OUT" "<git gave no message>" \
 # that the pin does not make the class INERT (a pinned-to-nowhere class reads a measured zero forever
 # and looks healthy, which is the failure mode `--only` refusals exist to prevent). The reading is in
 # the OWNER's log, which is the only durable record of WHICH population a pass walked.
+# The cache timer must be able to start after a differently owned prior pass.
+log_state="$T/cache-log/state"
+mkdir -p "$log_state"
+cache_log="$log_state/disk-reaper-cache.log"
+printf 'old\n' >"$cache_log"
+chmod 0444 "$cache_log"
+ln "$cache_log" "$log_state/prior"
+cache_log_pass() {
+    HOME="$T/home" DISK_REAPER_STATE_DIR="$log_state" DISK_REAPER_LOG="" \
+        DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB=0 bash "$REAPER" --size-trigger --dry-run 2>&1
+}
+for attempt in 1 2; do
+    OUT="$(cache_log_pass)"; RC=$?
+    assert_eq "$RC" 0 "cache timer log pass $attempt"
+    assert_absent "$OUT" "Permission denied" "no permission error on cache log"
+    assert_contains "$(cat "$cache_log")" "pass end" "cache log records completion"
+    assert_eq "$(cat "$log_state/prior")" old "never truncate the prior inode"
+done
+rm "$cache_log"; ln -s "$log_state/prior" "$cache_log"
+OUT="$(cache_log_pass)"; RC=$?
+assert_eq "$RC" 3 "refuse a symlink at the default cache log"
+assert_eq "$(cat "$log_state/prior")" old "log symlink target preserved"
+
 ENVNAME=t64
 PIN_INST="$T/scratch/rc/gh-runner-pin"
-mkdir -p "$PIN_INST/bin" "$PIN_INST/_work/_temp" "$PIN_INST/_diag" "$PIN_INST/.cache/uv"
+mkdir -p "$PIN_INST/bin" "$PIN_INST/_work/_temp" "$PIN_INST/_diag" "$PIN_INST/.cache/pip"
 : >"$PIN_INST/bin/Runner.Listener"
 age_rc_install "$PIN_INST"   # IDLE: a fresh `_work` is a job in flight, and this fixture asserts a reap
-dd if=/dev/zero of="$PIN_INST/.cache/uv/blob" bs=1M count=3 >/dev/null 2>&1
+dd if=/dev/zero of="$PIN_INST/.cache/pip/blob" bs=1M count=3 >/dev/null 2>&1
 RC_LOG="$T/$ENVNAME/state/runner-cache-reap.log"
 OUT="$(run_reaper --dry-run 2>&1)"
 assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "install_globs=$T/scratch/rc/gh-runner-*" \
@@ -3843,10 +3870,10 @@ assert_contains "$(cat "$RC_LOG" 2>/dev/null)" "cache_mb=3 " \
 # the production path would not itself hit.
 ENVNAME=t65
 UNS_INST="$T/scratch/rc/gh-runner-unsized"
-mkdir -p "$UNS_INST/bin" "$UNS_INST/_work/_temp" "$UNS_INST/_diag" "$UNS_INST/.cache/uv"
+mkdir -p "$UNS_INST/bin" "$UNS_INST/_work/_temp" "$UNS_INST/_diag" "$UNS_INST/.cache/pip"
 : >"$UNS_INST/bin/Runner.Listener"
 age_rc_install "$UNS_INST"   # IDLE, or the candidate is skipped-live before it can be `?`-sized
-printf 'x\n' >"$UNS_INST/.cache/uv/blob"
+printf 'x\n' >"$UNS_INST/.cache/pip/blob"
 OUT="$(REAP_RC_DU_BIN="$T/no-such-du-binary" run_reaper --dry-run --only runner-cache 2>&1)"; RC=$?
 assert_eq "$RC" "5" "T65 a dry run holding an unsized candidate still reports work present (rc=5)"
 assert_contains "$OUT" "? bytes unmeasured" \
@@ -4010,10 +4037,10 @@ assert_contains "$(t67_gaps systemd "$T67_MUT/wrong.service")" "RUNNER_CACHE_REA
 ENVNAME=t68
 T68_DIAL=2500
 FWD_INST="$T/scratch/rc/gh-runner-forwarded"
-mkdir -p "$FWD_INST/bin" "$FWD_INST/_work/_temp" "$FWD_INST/_diag" "$FWD_INST/.cache/uv"
+mkdir -p "$FWD_INST/bin" "$FWD_INST/_work/_temp" "$FWD_INST/_diag" "$FWD_INST/.cache/pip"
 : >"$FWD_INST/bin/Runner.Listener"
 age_rc_install "$FWD_INST"
-dd if=/dev/zero of="$FWD_INST/.cache/uv/blob" bs=1M count=3 >/dev/null 2>&1
+dd if=/dev/zero of="$FWD_INST/.cache/pip/blob" bs=1M count=3 >/dev/null 2>&1
 printf 'warm\n' >"$T/scratch/rc/shared/entry"
 T68_DF="$T/scratch/t68-df"
 printf '%s\n' '#!/bin/sh' \

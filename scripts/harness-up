@@ -447,6 +447,7 @@ hp_launchd_loaded() {
   # jobs can never report the first one's exit code against the second (the stale-global shape).
   HP_LAUNCHD_LAST_EXIT=""
   HP_LAUNCHD_RUNS=""
+  HP_LAUNCHD_PID=""
   [ "$(hp_os)" = Darwin ] || return 4
   command -v launchctl >/dev/null 2>&1 || return 3
   out="$(hu_bounded "${HU_LAUNCHCTL_TIMEOUT:-10}" launchctl print "gui/$(id -u)/$label" 2>&1)"; rc=$?
@@ -462,8 +463,9 @@ hp_launchd_loaded() {
       esac
       return 5 ;;
   esac
+  HP_LAUNCHD_PID="$(awk '/^[[:space:]]*pid = [0-9]+[[:space:]]*$/{ print $3; exit }' <<<"$out")"
+  [ -n "$HP_LAUNCHD_PID" ] && return 0
   grep -q '^[[:space:]]*state = running' <<<"$out" && return 0
-  grep -Eq '^[[:space:]]*pid = [0-9]+' <<<"$out" && return 0
   # Loaded with NO process: capture launchd's own explanation before returning the verdict. Both
   # fields are absent on some job kinds, and an ABSENT datum is never rendered as a value ("last
   # exit 0" would be a claim launchd did not make).
@@ -1417,12 +1419,9 @@ hu_row_exec() {
 #                     `launchd.out` (where a `echo` goes — not stderr).
 #   REFUSED-SINGLETON last exit = 75: `orch-loop.sh` REFUSED to start because this state dir already
 #                     has a controller (agent-infra#2095). ⛔ THIS IS THE STATE THE `EXITED-CLEAN` ROW
-#                     ABOVE USED TO COVER, and it must not fall through to DIED: the refusal is
-#                     correct and repeats on every ThrottleInterval for as long as the other
-#                     controller lives, so `DIED … every attempt is failing` would be a permanent
-#                     FALSE-RED on a healthy box — the mirror of the false-green the old silent
-#                     `exit 0` produced. `[singleton]` in `orch-loop.log` names the holder pid, the
-#                     state dir and the reason; an unreadable record fails CLOSED by design.
+#                     ABOVE USED TO COVER. The wrapper stays resident while it can verify the holder
+#                     and reports 75 when it exits. `[singleton]` in `orch-loop.log` names the holder
+#                     pid, the state dir and the reason.
 #   REFUSED-UNJUDGED last exit = 74: the loop could NOT JUDGE the lock record, so it refused rather
 #                     than displace a controller it cannot identify. ⛔ ITS REMEDY IS OPPOSITE
 #                     TO REFUSED-SINGLETON's: there, the holder is the authority and the lock must be
@@ -1506,10 +1505,8 @@ hp_launchd_dead_text() { # <label>
     # "already running (pid N)" and `exit 0` — the false PASS this row was written around — and a
     # reviewer measured that removing it left THIS row as the one shipped consumer whose branch logic
     # depended on the old code: exit 75 fell through to `DIED … every attempt is failing`, a
-    # FALSE-RED on a correct refusal that repeats every ThrottleInterval for as long as the other
-    # controller legitimately holds the state dir. The two states have opposite remedies, so they
-    # must not share a row: a refusal means "nothing to do here", DIED means "the loop is broken".
-    printf 'REFUSED-SINGLETON (last exit 75%s — orch-loop.sh REFUSED to start because this state dir already has a controller, which is the singleton working, not a crash. It keeps exiting 75 on every ThrottleInterval for as long as that controller lives. Confirm with: tail -3 %s/logs/orch-loop.log — a [singleton] line names the holder pid, the state dir and the reason. The holder is the authority, so do NOT remove %s/.orch.lock while it runs; if the [singleton] line names a pid that is not an orch-loop.sh of %s, read the reason it gives — an unreadable record fails CLOSED by design)' \
+    # A refusal and a startup crash have different remedies.
+    printf 'REFUSED-SINGLETON (last exit 75%s — orch-loop.sh refused to start because this state dir had a controller, which is the singleton working. The launchd wrapper waits while it can verify the live holder. Confirm with: tail -3 %s/logs/orch-loop.log — a [singleton] line names the holder pid, the state dir and the reason. Leave %s/.orch.lock in place while the holder runs. If the line names a pid that is not an orch-loop.sh of %s, read its reason)' \
       "$seen" "$state" "$state" "$O"
   elif [ "$lexit" = "74" ]; then
     # ⛔ UNJUDGED IS NOT HELD (fresh-context review of #3846). HELD means "nothing to do"; this means
@@ -1546,13 +1543,28 @@ hp_launchd_dead_text() { # <label>
 # On a cell there is no launchd and the row says SKIPPED WITH ITS REASON, never OK (fleet-inventory's
 # rule: not-applicable is a pass, and it is never rendered as a pass that was measured).
 hu_row_launchd() {
-  local label="${HU_LAUNCHD_LABEL:-com.eldato.orchestrator-loop}" rc=0 why=""
+  local label="${HU_LAUNCHD_LABEL:-com.eldato.orchestrator-loop}" rc=0 why="" command_line=""
   if [ "$PLATFORM" != "mac" ]; then
     hu_row launchd - - "SKIPPED (no launchd on this platform; the cell's session is the 'supervisor' row)"; return 4
   fi
   hp_launchd_loaded "$label"; rc=$?
   case "$rc" in
-    0) hu_row launchd - - "OK ($label is loaded and has a process)"; return 0 ;;
+    0)
+      if [ -z "$HP_LAUNCHD_PID" ]; then
+        hu_row launchd - - "UNKNOWN (launchctl reports $label running without a PID)"
+        return 2
+      fi
+      if ! command_line="$(LC_ALL=C hu_bounded "${HU_LAUNCHCTL_TIMEOUT:-10}" \
+           ps -ww -p "$HP_LAUNCHD_PID" -o command= 2>/dev/null)" || [ -z "$command_line" ]; then
+        hu_row launchd "$HP_LAUNCHD_PID" - "UNKNOWN (could not read the process for $label)"
+        return 2
+      fi
+      case "$command_line" in
+        *"launchd-controller.sh --wait-for-singleton")
+          hu_row launchd "$HP_LAUNCHD_PID" - "REFUSED-SINGLETON ($label is waiting for the controller holding the singleton lock)"
+          return 1 ;;
+      esac
+      hu_row launchd - - "OK ($label is loaded and has a process)"; return 0 ;;
     1) hu_row launchd - - "$(hp_launchd_dead_text "$label")"; return 1 ;;
     2) hu_row launchd - - "NOT LOADED ($label is not in this user's launchd domain — nothing on this box starts the controller: O=$O bash scripts/orchestrator-harness/install.sh --start)"; return 1 ;;
     3) hu_row launchd - - "UNKNOWN (no launchctl on PATH, so the job's state cannot be read)"; return 2 ;;
