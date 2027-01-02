@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18059.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/finance-venture-funding-gaps"
+    },
+    {
+      "kind": "sha",
+      "value": "fadb7ec7e39c171466f8aa83009dff1d8932af1f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18059"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2213,
+  "ended_at": 1798853522,
+  "exit_code": 0,
+  "heartbeat_at": 1798853522,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-18059-1798851309-p1176933-c475756e",
+  "lease_until": 1798890122,
+  "pid": 1176933,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798851309,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18059",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18059"
+}
