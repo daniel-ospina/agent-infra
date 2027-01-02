@@ -36,7 +36,7 @@ def visible_lines(text):
         if fence:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
                 fence = None
-        elif marker:
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
             fence = marker[1]
         else:
             yield line
@@ -46,7 +46,7 @@ def closing_refs(body, repo):
     return sorted({
         ((match[1] or match[3] or repo).lower(), int(match[2] or match[4]))
         for line in visible_lines(body) if not line.lstrip().startswith(">")
-        for match in KEYWORD.finditer(re.sub(r"`+[^`]*`+", "", line))
+        for match in KEYWORD.finditer(re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", "", line))
     })
 
 

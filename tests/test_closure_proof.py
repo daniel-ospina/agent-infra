@@ -49,6 +49,12 @@ def test_inventory_captures_standard_targets_and_numbered_diagnosis():
     ) == [("other/repo", 19), ("other/repo", 42), ("owner/repo", 17485)]
 
 
+@pytest.mark.parametrize("span", ["```Closes #123```", "```x ` Closes #123 ` y```"])
+def test_inline_code_span_does_not_hide_later_closing_reference(span):
+    body = f"{span}\n\nCloses #5029"
+    assert PROOF["closing_refs"](body, "owner/repo") == [("owner/repo", 5029)]
+
+
 @pytest.mark.parametrize(
     ("item", "replacement", "error"),
     [
