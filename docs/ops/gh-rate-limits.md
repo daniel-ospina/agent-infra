@@ -238,6 +238,13 @@ that controller PATH — behind the adapter, which routes every call through thi
 implements GitHub's own documented policy, so this file does not restate the numbers — it names
 where to look.
 
+The review-enforcer prepends `gh-limit → gh-shim` in Pi lanes. On a deployment with a compatible
+sibling REST adapter, the wrapper sends supported JSON PR lists and PR or issue views to that
+adapter before taking the quota lock. Each translated PR list requests a single REST page through
+the same quota helper. Mutations and reads that need the native CLI's formatting, filters or
+fields continue through the wrapper and argv guard. That path also serves deployments whose
+sibling REST adapter predates support for lane reads.
+
 | Behaviour | Where |
 |---|---|
 | ONE `gh` call in flight per box (`flock` on `$GH_LIMIT_DIR/gh.lock`) — including the `/rate_limit` probe, which runs while the caller is in backoff | `acquire_lock` |
