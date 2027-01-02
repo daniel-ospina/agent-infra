@@ -288,6 +288,55 @@ fi
 if [ "$COUNT" -eq 1 ]; then NAME=$BASE_NAME; else NAME=$BASE_NAME-$COUNT; fi
 DIR=$RUNNER_ROOT/$NAME
 
+# The pool creates files as the caller. A different reaper account cannot inspect private
+# workdirs. Refuse drift before registration, including the already-registered and racing paths.
+if [[ "$OSTYPE" = linux* ]] && [ "$RUNNER_ROOT" -ef /opt ]; then
+  manager=""
+  for unit in eldato-disk-reaper.service eldato-disk-reaper-cache.service; do
+    scope=system
+    state=$(systemctl show "$unit" --property=LoadState --value 2>/dev/null) || state=unknown
+    # The supported per-user installer omits User=. Only a proven absence in the system
+    # manager permits this path. Both schedules must belong to the same manager.
+    if [ "$state" = not-found ]; then
+      scope=user
+      state=$(systemctl --user show "$unit" --property=LoadState --value 2>/dev/null) || state=unknown
+    fi
+    if [ "$state" != loaded ] || [ "${manager:-$scope}" != "$scope" ] ||
+       ! account=$(systemctl "--$scope" show "$unit" --property=User --value 2>/dev/null); then
+      err "cannot-act why=reaper-owner unit=$unit scope=$scope state=$state (unverified or mixed managers)"
+      exit 6
+    fi
+    manager=$scope
+    if [ "$scope" = user ] && [ -z "$account" ]; then continue; fi
+    if [ -z "$account" ] || ! expected_uid=$(id -u "$account" 2>/dev/null) || [ "$expected_uid" != "$EUID" ]; then
+      err "cannot-act why=reaper-owner unit=$unit expected=${account:-unknown} installer_uid=$EUID (verify deployment and drain before owner remediation, see docs/ops/disk-reaper.md)"
+      exit 6
+    fi
+  done
+fi
+
+slot_owner_uid() {
+  case "$OSTYPE" in
+    darwin*) stat -f '%u' "$1" ;;
+    *) stat -c '%u' "$1" ;; # portability-ok: macOS uses BSD stat above
+  esac
+}
+
+check_slot_owner() {
+  local path owner_uid
+  for path in "$DIR" "$DIR/_work" "$DIR/.cache"; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    if [ -L "$path" ] || [ ! -d "$path" ] || [ ! -r "$path" ] || [ ! -x "$path" ] || [ ! -w "$path" ] ||
+       ! owner_uid=$(slot_owner_uid "$path") || [ -z "$owner_uid" ] ||
+       [[ "$owner_uid" = *[!0-9]* ]] || [ "$owner_uid" != "$EUID" ]; then
+      err "cannot-act why=slot-owner path=$path installer_uid=$EUID (no permissions changed, see docs/ops/disk-reaper.md)"
+      [ -e "$DIR/.runner" ] || exit 8
+      exit 6
+    fi
+  done
+}
+check_slot_owner
+
 # The caller's OWN occupancy predicate is `(<slot>/.runner).exists()`, so it is `-e` here too (a
 # symlinked install counts as present to the caller). Skipping is a SUCCESS: the slot the caller asked
 # for is already there, and adding a second install over it is the #9639 over-fill.
@@ -307,6 +356,7 @@ args=(add --name "$NAME")
 DIR_EXISTED_BEFORE=0
 if [ -e "$DIR" ] || [ -L "$DIR" ]; then DIR_EXISTED_BEFORE=1; fi
 out=$(bash "$POOL_TOOL" "${args[@]}" 2>&1); rc=$?
+check_slot_owner
 case "$rc" in
   0) ;;
   2|3) # The pool tool declined and changed nothing. ⛔ THE CODE, NOT THE PROSE, SAYS WHICH KIND:

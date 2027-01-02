@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- agent-infra-plist-version: 0.1.0 -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- owner-question-canary (#5170): daily synthetic E2E + read-only live
+         Mac canary for the owner-question pipeline.
+
+         Runs the farmed executable directly under launchd (outside ~/Documents
+         for TCC safety, #427/#1277). Never sends real alerts or modifies live
+         receipts or threads. Self-logs a capped 0600 JSONL log to
+         ~/.pi/agent/state/owner-question-canary.log.
+         Rendered by scripts/install-launchd.sh (#304) — placeholders only. -->
+    <key>Label</key>
+    <string>com.eldato.owner-question-canary</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{HOME}}/.pi/agent/scripts/fleet/owner_question_canary.py</string>
+        <string>--json</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>{{PATH}}</string>
+        <key>HOME</key>
+        <string>{{HOME}}</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>8</integer>
+        <key>Minute</key>
+        <integer>15</integer>
+    </dict>
+    <key>ProcessType</key>
+    <string>Standard</string>
+</dict>
+</plist>

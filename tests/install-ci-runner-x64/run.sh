@@ -521,5 +521,116 @@ out=$(RUNNER_AUTOSCALE_REPO=o/same RUNNER_POOL_REPO=o/same CI_RUNNER_POOL_TOOL=$
       env -u RUNNER_ROOT RUNNER_AUTOSCALE_RUNNER_ROOT="$TMP/r22d" bash "$SUT" --count 1 --fallback auto 2>&1); rc=$?
 check "…while two AGREEING repos are not a false block" 0 "$rc" "" "$out"
 
+# A managed add must agree with BOTH loaded reaper accounts before invoking the pool.
+if [[ "$OSTYPE" = linux* ]]; then
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/systemctl" <<'STUB'
+#!/bin/sh
+case "$*" in
+  *--user*LoadState*) echo loaded; exit 0 ;;
+  *--user*User*) echo; exit 0 ;;
+  *LoadState*)
+    case "$TEST_SCOPE:$*" in
+      user:*|mixed:*cache.service*) echo not-found ;;
+      unknown:*) exit 1 ;;
+      *) echo loaded ;;
+    esac
+    exit 0 ;;
+esac
+case "$*" in
+  *eldato-disk-reaper-cache.service*) printf '%s\n' "$TEST_CACHE_USER" ;;
+  *eldato-disk-reaper.service*) printf '%s\n' "$TEST_HOURLY_USER" ;;
+  *) exit 1 ;;
+esac
+STUB
+cat >"$TMP/bin/id" <<'STUB'
+#!/bin/sh
+case "$*" in
+  "-u other-service-user") echo "$((TEST_UID + 1))" ;;
+  "-u service-user") echo "$TEST_UID" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$TMP/bin/systemctl" "$TMP/bin/id"
+managed_add() {
+  PATH="$TMP/bin:$PATH" TEST_SCOPE="${3:-system}" TEST_UID="$EUID" TEST_CACHE_USER="$1" TEST_HOURLY_USER="${2:-service-user}" \
+    RUNNER_ROOT=/opt RUNNER_AUTOSCALE_RUNNER_ROOT=/opt \
+    RUNNER_AUTOSCALE_BASE="/opt/gh-runner-fixture-$$" CI_RUNNER_POOL_TOOL=$(fake_pool 0) \
+    bash "$SUT" --count 1 --fallback auto --dry-run 2>&1
+}
+: >"$TMP/calls.log"
+out=$(managed_add other-service-user); rc=$?
+check "different cache service account refuses add" 6 "$rc" "reaper-owner" "$out"
+out=$(managed_add service-user other-service-user); rc=$?
+check "different hourly service account refuses add" 6 "$rc" "reaper-owner" "$out"
+out=$(managed_add ""); rc=$?
+check "unknown service user refuses add" 6 "$rc" "reaper-owner" "$out"
+if [ -s "$TMP/calls.log" ]; then bad "unsafe add reached pool"; else ok "no pool changes on mismatch"; fi
+out=$(managed_add service-user); rc=$?
+check "matching service accounts allow dry run" 0 "$rc" "would-provision" "$out"
+out=$(managed_add "" "" user); rc=$?
+check "both user units run as the caller" 0 "$rc" "would-provision" "$out"
+for scope in mixed unknown; do
+  out=$(managed_add service-user service-user "$scope"); rc=$?
+  check "$scope manager evidence refuses an add" 6 "$rc" "reaper-owner" "$out"
+done
+fi
+
+: >"$RUNNER_ROOT/gh-runner-x64-98"
+out=$(CI_RUNNER_POOL_TOOL=$(fake_pool 0) bash "$SUT" --count 98 --fallback auto 2>&1); rc=$?
+check "a stale file skips only this index" 8 "$rc" "slot-owner" "$out"
+
+mkdir -p "$RUNNER_ROOT/gh-runner-x64-99"
+: >"$RUNNER_ROOT/gh-runner-x64-99/.runner"
+ln -s "$TMP" "$RUNNER_ROOT/gh-runner-x64-99/_work"
+out=$(CI_RUNNER_POOL_TOOL=$(fake_pool 0) bash "$SUT" --count 99 --fallback auto 2>&1); rc=$?
+check "existing registration cannot hide indirect work ownership" 6 "$rc" "slot-owner" "$out"
+
+# Isolate ownership from the mode, type and symlink checks.
+slot="$RUNNER_ROOT/gh-runner-x64-97"
+mkdir -p "$slot/_work" "$TMP/stat-bin" && chmod 755 "$slot/_work" || exit 1
+[[ -d "$slot/_work" && ! -L "$slot/_work" && -r "$slot/_work" && -w "$slot/_work" && -x "$slot/_work" ]] || exit 1
+real_stat=$(command -v stat) || exit 1
+cat >"$TMP/stat-bin/stat" <<'STUB'
+#!/bin/sh
+if [ "$3" = "$RUNNER_ROOT/gh-runner-x64-97/_work" ]; then
+  case "$TEST_STAT" in
+    mismatch) echo "$((TEST_UID + 1))" ;;
+    failed) echo "$TEST_UID"; exit 1 ;;
+    malformed) echo unknown ;;
+    empty) exit 0 ;;
+  esac
+  exit 0
+fi
+exec "$REAL_STAT" "$@"
+STUB
+chmod +x "$TMP/stat-bin/stat" || exit 1
+: >"$TMP/calls.log"
+for expected in 8 6; do
+  if [ "$expected" = 6 ]; then : >"$slot/.runner"; fi
+  for probe in mismatch failed malformed empty; do
+    out=$(PATH="$TMP/stat-bin:$PATH" REAL_STAT="$real_stat" TEST_STAT="$probe" TEST_UID="$EUID" \
+      CI_RUNNER_POOL_TOOL=$(fake_pool 0) bash "$SUT" --count 97 --fallback auto 2>&1); rc=$?
+    check "owner probe $probe refuses slot with rc $expected" "$expected" "$rc" "slot-owner path=$slot/_work" "$out"
+  done
+done
+[ ! -s "$TMP/calls.log" ] || bad "owner probe refusal reached the pool"
+
+slot="$RUNNER_ROOT/gh-runner-x64-96"
+[ ! -e "$slot" ] && [ ! -L "$slot" ] || exit 1
+cat >"$TMP/fake-pool-indirect.sh" <<'STUB'
+#!/usr/bin/env bash
+set -e
+slot="$RUNNER_ROOT/gh-runner-x64-96"
+mkdir "$slot"
+: >"$slot/.runner"
+ln -s "$RUNNER_ROOT" "$slot/_work"
+exit 0
+STUB
+out=$(CI_RUNNER_POOL_TOOL="$TMP/fake-pool-indirect.sh" bash "$SUT" --count 96 --fallback auto 2>&1); rc=$?
+[ -f "$slot/.runner" ] && [ -L "$slot/_work" ] || bad "pool did not create the indirect slot"
+check "recheck ownership after successful pool registration" 6 "$rc" "slot-owner path=$slot/_work" "$out"
+[[ "$out" != *added=1* ]] || bad "unsafe registration reported as added"
+
 printf '\n%s\n' "install-ci-runner-x64: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ] || exit 1
