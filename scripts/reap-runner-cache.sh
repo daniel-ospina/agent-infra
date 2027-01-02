@@ -83,7 +83,9 @@
 # below — which install has a job in flight — is still what decides the work sinks, and the process
 # table is the only witness that can answer it:
 #
-#   * `bin/Runner.Worker` in an install's process list  → a JOB IS RUNNING. Skip.
+#   * A worker in bin or bin.<version>, under any account, protects the slot across updates.
+#   * Unknown worker attribution or unreadable work evidence vetoes whole removal.
+#   * uv owns its cache and lock. Defer the containing directory on both cache paths.
 #   * CONTENT UNDER `_work` WRITTEN WITHIN REAP_RC_JOB_WINDOW_S (default 900 s) → a job is running or
 #     has just started. Skip. ⛔ THIS WITNESS IS ASKED FIRST AND IS ARGV-INDEPENDENT: it used to be
 #     gated BEHIND a literal `$d/bin/Runner.Listener` / `$d/run.sh` argv match, so an install whose
@@ -152,7 +154,7 @@
 #     no new unit env. `0` disables the bound and restores the pre-#4216 skip-whole behaviour.
 #   * OLDEST ENTRIES FIRST, by mtime, and only as far as the excess requires: a unit that fits under
 #     the remaining excess is deleted whole; a unit LARGER than the excess is descended into (the
-#     middle of a 39 GB `uv/` must not be deleted whole to shed 19 GB); a unit that cannot be
+#     middle of a 39 GB `pip/` must not be deleted whole to shed 19 GB); a unit that cannot be
 #     subdivided (a single file) is deleted whole and overshoots — the directory itself remains.
 #   * THE PASS CAP STILL BOUNDS THE RUN. Reclaim from pruning is charged to the same per-pass budget
 #     as every other removal, so a prune stops at `--max-mb` and reports `capped=1 remaining=<n>` for
@@ -651,67 +653,198 @@ stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, 
 # ── the process census: ONE read for the pass, and a FRESH one before every removal ─────────────
 # A per-install `ps` would be N walks of the same table on a 12-runner box; and a census that cannot
 # answer is not "idle" (see the header), so it is captured once and its failure is sticky.
-# ⛔ `census_read` ASSIGNS NOTHING UNLESS IT SUCCEEDS. A failed read that blanked `CENSUS_TEXT` would
-# leave `proc_has` searching "" — answering "no Runner.Worker found" — which is the DELETE direction,
-# the same fail-open the numeric seams above refuse. The caller decides what a failure MEANS:
-# pass-start sets `CENSUS=unreadable` (the sticky, fail-closed verdict), a re-probe KEEPS the candidate.
+# Keep exact installation roots, never a substring match on an arbitrary argument. A self-update
+# changes the bin symlink while workers can still run from the old (even deleted) directory.
 CENSUS_TEXT=""
-census_read() {
-    # ⛔ `-axo` (not `-eo`): the runner's argv is what identifies the install, and a BSD `ps` without
-    # `-x` omits every process not owned by this session — the listeners on a system unit included.
-    local _t
-    _t="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axo pid=,command= 2>/dev/null)" || return 1
-    [ -n "$_t" ] || return 1
-    CENSUS_TEXT="$_t"
-    return 0
+# Set the caller's match in place to avoid a subshell per process.
+match_install() {
+    local root="$1" d
+    match="?"
+    for d in $INSTALL_DIRS; do
+        if [ "$root" = "$d" ] || { [[ "$root" = /* ]] && [ "$root" -ef "$d" ]; }; then
+            match="$d"
+            break
+        fi
+    done
 }
 
-# census_refresh — the TOCTOU probe: RE-READ the table, immediately before a removal.
-# ⛔ This is what makes the header's promise true. Classification runs, then `du` on a 50 GB cache can
-# take minutes; a census read ONCE cannot see a job that started in that window, so a "re-probe" that
-# consults the frozen text (or only the `_work` mtime witness) proves nothing about the process table.
-# One `ps` per removal is the cost, and it is deliberately paid: a `ps` is milliseconds against a `du`
-# that already takes seconds, and the alternative is deleting a live job's cache.
+verified_comm() {
+    local comm
+    comm="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -p "$1" -o comm= 2>/dev/null)" || return 1
+    comm="${comm#"${comm%%[![:space:]]*}"}"
+    comm="${comm%"${comm##*[![:space:]]}"}"
+    case "$comm" in *$'\n'*) return 1 ;; "$2"|*/"$2") return 0 ;; *) return 1 ;; esac
+}
+
+verified_grep() { verified_comm "$1" grep; }
+verified_dotnet() { verified_comm "$1" dotnet; }
+
+# Map into a private stream. A short read, an invalid row or a missing trailer
+# must fail the pipeline before the caller replaces its last good observation.
+census_map() {
+    local row kind root match pid observed=0 root1 root2 m1 m2 exists1
+    while IFS= read -r row; do
+        [ "$observed" = 0 ] || return 1
+        case "$row" in
+            observed) observed=1; continue ;;
+            "dual "*)
+                pid="${row#dual }"
+                kind="${pid#* }"
+                pid="${pid%% *}"
+                case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+                case "$kind" in worker|listener) ;; *) return 1 ;; esac
+                IFS= read -r root1 && [[ "$root1" = "dual-raw "?* ]] || return 1
+                IFS= read -r root2 && [[ "$root2" = "dual-alt "?* ]] || return 1
+                root1="${root1#dual-raw }"
+                root2="${root2#dual-alt }"
+                match_install "$root1"; m1="$match"
+                match_install "$root2"; m2="$match"
+                exists1=0
+                if [[ "$root1" = /* ]] && { [ -e "$root1" ] || [ -L "$root1" ]; }; then exists1=1; fi
+                # A literal executable path can start with "dotnet " and point
+                # at another slot. An inaccessible path cannot prove a host.
+                if [ "$m1" != "?" ] && [ "$m2" != "$m1" ]; then
+                    match="?"
+                elif [ "$m1" = "?" ] && [ "$exists1" = 1 ]; then
+                    match="?"
+                elif [ "$m1" != "?" ]; then
+                    match="$m1"
+                elif verified_dotnet "$pid"; then
+                    match="$m2"
+                else
+                    match="?"
+                fi
+                printf '%s %s\n' "$kind" "$match" || return 1
+                continue ;;
+            "token "*)
+                kind="${row#token }"
+                pid="${kind#* }"
+                kind="${kind%% *}"
+                case "$kind" in worker|listener) ;; *) return 1 ;; esac
+                case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+                verified_grep "$pid" && continue
+                printf '%s ?\n' "$kind" || return 1
+                continue ;;
+            "worker "*|"listener "*|"launcher "*) ;;
+            *) return 1 ;;
+        esac
+        kind="${row%% *}"
+        pid="${row#* }"
+        root="${pid#* }"
+        pid="${pid%% *}"
+        case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+        [ -n "$root" ] || return 1
+        if [ "$kind" = launcher ]; then
+            is_install "$root" || [ -f "$root/runsvc.sh" ] || continue
+            kind=listener
+        fi
+        match_install "$root"
+        # A plausible command prefix cannot disprove a worker. Require a
+        # process observation before treating a grep argument as incidental.
+        if [[ "$match" = "?" && "$root" = *[[:space:]]* ]]; then
+            verified_grep "$pid" && continue
+        fi
+        printf '%s %s\n' "$kind" "$match" || return 1
+    done
+    [ -z "$row" ] || return 1
+    [ "$observed" = 1 ]
+}
+
+census_read() {
+    local rows
+    # ax includes other accounts and non-terminal jobs. ww prevents truncation of the path.
+    # A restricted Linux procfs can make even a successful all-user ps incomplete.
+    if [[ "$OSTYPE" = linux* ]]; then
+        awk '$2 == "/proc" { seen=1; if ($4 ~ /(^|,)hidepid=([^0,]|0[^,])/) exit 1 }
+             END { if (!seen) exit 1 }' /proc/mounts || return 1  # portability-ok: Linux-only hidepid check, macOS uses ps below
+    fi
+    rows="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axww -o pid=,command= 2>/dev/null |
+        awk '
+            function runner_worker_token(s) {
+                return s ~ /(^|\/|\[|[[:space:]])Runner\.Worker(\.dll)?\]?([[:space:]]|$)/
+            }
+            function runner_listener_token(s) {
+                return s ~ /(^|\/|\[|[[:space:]])Runner\.Listener(\.dll)?\]?([[:space:]]|$)/
+            }
+            function runner_token(s) {
+                return runner_worker_token(s) || runner_listener_token(s)
+            }
+            function parse_primary(s, out,    root, rest) {
+                if (match(s, /(^|\/|\[)Runner\.Worker(\.dll)?\]?([[:space:]]|$)/))
+                    out["kind"] = "worker"
+                else if (match(s, /(^|\/|\[)Runner\.Listener(\.dll)?\]?([[:space:]]|$)/))
+                    out["kind"] = "listener"
+                else return 0
+                # A spaced alias can itself contain a runner name. Flattened
+                # argv cannot distinguish that from a second runner argument.
+                rest = substr(s, RSTART + RLENGTH)
+                root = substr(s, 1, RSTART - 1)
+                if (runner_token(root) || runner_token(rest)) {
+                    out["kind"] = "worker"
+                    root = "?"
+                } else if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", root)) root = "?"
+                out["root"] = root
+                return 1
+            }
+            NF < 2 || $1 !~ /^[0-9]+$/ { exit 1 }
+            {
+                raw = $0
+                sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", raw)
+                primary = parse_primary(raw, p1)
+                alternate = 0
+                host = ($2 ~ /(^|\/)dotnet$/)
+                if (host) {
+                    alt = raw
+                    sub(/^[^[:space:]]+[[:space:]]+(exec[[:space:]]+)?/, "", alt)
+                    if (alt ~ /(^|\/|\[)Runner\.(Worker|Listener)\.dll\]?([[:space:]]|$)/)
+                        alternate = parse_primary(alt, p2)
+                }
+                if (alternate) {
+                    # Even a bare DLL with no raw match needs a verified host.
+                    kind = (primary && p1["kind"] == "worker") ? "worker" : p2["kind"]
+                    print "dual " $1 " " kind
+                    print "dual-raw " (primary ? p1["root"] : "?")
+                    print "dual-alt " p2["root"]
+                } else if (primary) {
+                    # A native runner after a dotnet prefix is ambiguous even
+                    # when the literal spaced alias still resolves.
+                    if ((p1["root"] == "?" || host) && raw ~ /[[:space:]]/)
+                        print "token " p1["kind"] " " $1
+                    else print p1["kind"] " " $1 " " p1["root"]
+                } else {
+                    if (runner_worker_token(raw)) kind = "worker"
+                    else if (runner_listener_token(raw)) kind = "listener"
+                    else {
+                        if (match(raw, /\/run\.sh([[:space:]]|$)/))
+                            print "launcher " $1 " " substr(raw, 1, RSTART - 1)
+                        next
+                    }
+                    if (raw ~ /[[:space:]]/) print "token " kind " " $1
+                    else print kind " " $1 " ?"
+                }
+            }
+            END { if (!NR) exit 1; print "observed" }
+        ' | census_map)" || return 1
+    CENSUS_TEXT="$rows"
+}
+
 census_refresh() { census_read; }
 
-# any_live_now — the SHARED root's re-probe question, against the CURRENT (just refreshed) census:
-# is ANY install running a job right now? The shared root is every install's `XDG_CACHE_HOME`, so a
-# single live install anywhere on the box makes it unsafe.
-# ⛔ AND AN EMPTY POPULATION IS NOT AN ANSWER (#4169 review, P3). `for d in $INSTALL_DIRS` with no
-# disclosed install iterates ZERO times and the function then answers "not live" — having read
-# NOTHING — while the caller has just paid for a fresh `census_refresh`. The pass-start Q gate refuses
-# that shape at the PRE-loop position (an unattributed runner process keeps the root), but the
-# per-entry re-probe in `reap_one` reaches this function minutes later, so the same question has to be
-# asked of the SAME fresh census here: with no population, a runner process the pass cannot attribute
-# to any discovered install means liveness is UNKNOWN and the entry is KEPT. A zero-install pass over
-# a box with no runner process at all still answers IDLE — that is a census result, not an absence.
+proc_has() { [[ $'\n'"$CENSUS_TEXT"$'\n' == *$'\n'"$1"$'\n'* ]]; }
+
+# Only 1 authorizes removal. Even one consumer we cannot account for protects the shared root.
 any_live_now() {
     local d rc
-    if [ -n "$INSTALL_DIRS" ]; then
-        for d in $INSTALL_DIRS; do
-            install_live "$d"; rc=$?
-            if [ "$rc" = 0 ]; then return 0; fi
-        done
-        return 1
-    fi
-    if proc_has "Runner.Listener" || proc_has "Runner.Worker"; then
+    for d in $INSTALL_DIRS; do
+        install_live "$d"; rc=$?
+        [ "$rc" = 1 ] || return "$rc"
+    done
+    if proc_has "listener ?" || proc_has "worker ?"; then
         LIVE_REASON="unattributed-runner-process"
-        return 0
+        return 2
     fi
     return 1
 }
-
-# proc_has <token> — 0 when some process's command line mentions <token>.
-# The table is one process per line, so a plain fixed-string search per token is exact enough: an
-# install path is unique on the box, and a false POSITIVE here only KEEPS a cache (the safe direction).
-# ⛔ NOT `printf … | grep -q` (#841/#861). This file runs under `pipefail`, so a builtin writer that
-# takes SIGPIPE when `grep -q` exits early makes the PIPELINE non-zero — and the direction that matters
-# here is the FALSE NEGATIVE: "no Runner.Worker found" is what authorises deleting a live job's cache.
-# A here-string is a temp file, so there is no second process to signal.
-# newest_mtime_under — DELETED by the #4169 review's P1 fix. It read the mtime of `_work/_temp` itself,
-# i.e. of a directory this class deletes into, so `rm` of one scratch entry made the next one look like a
-# running job. The witness is `work_witness_newest` below, which asks what a JOB WROTE.
-proc_has() { grep -F -q -- "$1" <<<"$CENSUS_TEXT"; }
 
 # work_witness_newest <work-dir> — the newest mtime a JOB WROTE under `_work`, never the mtime of the
 # directory this class deletes into (#4169 review, P1). ⛔ IT REPLACES `newest_mtime_under "$d/_work"`
@@ -738,18 +871,19 @@ proc_has() { grep -F -q -- "$1" <<<"$CENSUS_TEXT"; }
 # gate) already protects on a healthy box.
 work_witness_newest() {
     local d="$1" f c m best=0
-    [ -d "$d" ] || { printf '0'; return 0; }
+    [ -d "$d" ] && [ -r "$d" ] && [ -x "$d" ] && [ ! -L "$d" ] || return 1
     for f in "$d"/*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         if [ "$f" = "$d/_temp" ]; then
+            [ -d "$f" ] && [ -r "$f" ] && [ -x "$f" ] && [ ! -L "$f" ] || return 1
             for c in "$f"/*; do
                 [ -e "$c" ] || [ -L "$c" ] || continue
-                m="$(mtime_of "$c")" || continue
+                m="$(mtime_of "$c")" || return 1
                 [ "$m" -gt "$best" ] && best="$m"
             done
             continue
         fi
-        m="$(mtime_of "$f")" || continue
+        m="$(mtime_of "$f")" || return 1
         [ "$m" -gt "$best" ] && best="$m"
     done
     printf '%s' "$best"
@@ -768,9 +902,11 @@ install_live() {
     local d="$1" newest
     LIVE_REASON=""
     if [ "$CENSUS" != "ok" ]; then LIVE_REASON="census-unreadable"; return 2; fi
+    # A known worker must not authorize a size-based prune over unresolved evidence.
+    if proc_has "worker ?" || proc_has "listener ?"; then LIVE_REASON="unattributed-runner-process"; return 2; fi
     # A JOB IN FLIGHT is the decisive witness: Actions spawns one `Runner.Worker` per job, so its
     # presence means the install's cache is being read right now.
-    if proc_has "$d/bin/Runner.Worker" || proc_has "$d/bin/Runner.Worker.dll"; then
+    if proc_has "worker $d"; then
         LIVE_REASON="worker-running"; return 0
     fi
     # ⛔ THE `_work` WITNESS IS ARGV-INDEPENDENT AND IS ASKED FIRST (#4169 review). It was gated BEHIND
@@ -783,11 +919,11 @@ install_live() {
     # ⛔ AND IT ASKS A WITNESS THIS CLASS CANNOT PERTURB (`work_witness`): this very function is the
     # pre-removal re-probe, and re-deriving the freshness of the SINK'S OWN directory between two
     # removals made the class skip its own remaining candidates (#4169 review, P1).
-    newest="$(work_witness "$d")"
+    if ! newest="$(work_witness "$d")"; then LIVE_REASON="work-unreadable"; return 2; fi
     if [ "${newest:-0}" -gt 0 ] && [ "$(( $(now) - newest ))" -le "$JOB_WINDOW_S" ]; then
         LIVE_REASON="busy-work"; return 0
     fi
-    if proc_has "$d/bin/Runner.Listener" || proc_has "$d/run.sh"; then
+    if proc_has "listener $d"; then
         # A listener with nothing fresh under `_work` is BETWEEN jobs: the cache is idle, and the next
         # job re-downloads what it needs. Reap.
         LIVE_REASON="idle-listener"; return 1
@@ -818,6 +954,37 @@ cap_reached() {
     [ "$(( FREED_MB + UNSIZED_MB + pending ))" -gt "$MAX_MB" ]
 }
 
+still_idle() {
+    local path="$1" install="$2" _live
+    # Keep the pass-start evidence for later slots.
+    local CENSUS_TEXT="$CENSUS_TEXT"
+    # ⛔ RE-PROBE IMMEDIATELY BEFORE THE DESTRUCTIVE CALL, AGAINST A FRESH CENSUS. The classification
+    # above can be minutes old on a box whose `du` is slow, and a job that started in that window must
+    # not lose its cache. ⛔ THE REFRESH COMES FIRST AND ITS FAILURE IS FATAL TO THE REMOVAL: without
+    # it `install_live` would answer from the pass-start text and the `toctou` arm could never fire
+    # (#4169 review) — a documented gate that cannot act is worse than no gate.
+    if ! census_refresh; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $path reason=toctou-census-unreadable (the re-probe could not RE-READ the process table; NOT removed)"
+        return 1
+    fi
+    if [ "$install" = "-" ]; then
+        any_live_now; _live=$?
+    else
+        install_live "$install"; _live=$?
+    fi
+    case "$_live" in
+        1) ;;
+        0) SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
+           log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON} (a job started during the pass)"
+           return 1 ;;
+        *) UNMEASURABLE=$((UNMEASURABLE + 1))
+           log_line "KEPT   $path reason=toctou:${LIVE_REASON} live=unknown"
+           return 1 ;;
+    esac
+    return 0
+}
+
 # reap_one <path> <size-mb|?-> <kind> <install|-> — the ONE destructive call, gated three ways.
 #   1. the cap (a pass may not become the load problem it exists to fix)
 #   2. a RE-PROBE against a FRESH process census, immediately before removal
@@ -825,7 +992,7 @@ cap_reached() {
 # `<install>` names the install whose liveness the re-probe re-asks; `-` is the SHARED cache root,
 # whose question is the population's (any install live), because that root is not one install's.
 reap_one() {
-    local path="$1" size="$2" kind="$3" install="$4" _live _pending _q _arc
+    local path="$1" size="$2" kind="$3" install="$4" _pending _q _arc
     # ⛔ AN UNSIZED CANDIDATE CLAIMS THE WHOLE CAP (#4169 review, P3). `${size%%[!0-9]*}` collapsed
     # every `?` (a `du` that timed out on a 40–50 GB tree) to 0, so such a pass was uncapped: the cap
     # promised in the docs bounded nothing on exactly the population it was written for.
@@ -846,39 +1013,21 @@ reap_one() {
         esac
         return 0
     fi
-    # ⛔ RE-PROBE IMMEDIATELY BEFORE THE DESTRUCTIVE CALL, AGAINST A FRESH CENSUS. The classification
-    # above can be minutes old on a box whose `du` is slow, and a job that started in that window must
-    # not lose its cache. ⛔ THE REFRESH COMES FIRST AND ITS FAILURE IS FATAL TO THE REMOVAL: without
-    # it `install_live` would answer from the pass-start text and the `toctou` arm could never fire
-    # (#4169 review) — a documented gate that cannot act is worse than no gate.
-    if ! census_refresh; then
-        UNMEASURABLE=$((UNMEASURABLE + 1))
-        log_line "KEPT   $path reason=toctou-census-unreadable (the re-probe could not RE-READ the process table; NOT removed)"
-        return 0
-    fi
-    if [ "$install" = "-" ]; then
-        # The SHARED root: the question is the POPULATION's, not one install's.
-        if any_live_now; then
-            SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
-            log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON:-an-install-has-a-job-running} (an install started a job during the pass; re-probed immediately before removal, NOT removed)"
-            return 0
-        fi
-    elif [ -n "$install" ]; then
-        install_live "$install"; _live=$?
-        case "$_live" in
-            0) SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
-               log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON} (a job started during the pass; re-probed immediately before removal, NOT removed)"
-               return 0 ;;
-            # ⛔ NO `2` ARM HERE ON PURPOSE. `install_live` answers 2 only for an unreadable census, and
-            # that case was just refused by the refresh above (and, at pass start, by `sweep_install`
-            # before it ever reaches this call) — so a `2` arm here is unreachable dead code that reads
-            # as a gate. The live arm and the refresh-failure arm are the two that can happen.
-        esac
-    fi
+    still_idle "$path" "$install" || return 0
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then
         GONE=$((GONE + 1))
         log_line "GONE   $path reason=vanished-at-removal (nothing removed by this class, and not an abstention)"
         return 0
+    fi
+    local boundary="${path%/*}"
+    [ "$kind" = cache ] && boundary="$path"
+    # The subtree scan can take minutes. Refresh liveness afterwards,
+    # then check only direct markers and ancestors before the rename.
+    defer_removal "$path" "$boundary" && return 0
+    still_idle "$path" "$install" || return 0
+    defer_removal "$path" "$boundary" direct && return 0
+    if [ "$kind" = shared-cache ]; then
+        defer_shared_root "$boundary" && return 0
     fi
     # ⛔ RENAME FIRST, THEN FREE (#4169 review, P2). The probe above is only correct up to this
     # syscall: without it the window was the whole recursive delete — minutes on a 21–50 GB tree —
@@ -919,23 +1068,43 @@ reap_one() {
 #     become the load problem the cap exists to prevent.
 
 # PRUNE_MAX_DEPTH — how far the descent may go before a unit is deleted whole. A cache is shallow
-# (`uv/archive-v0/<hash>`, `go-build/ab/<hash>`, `pip/http-v2/<a>/<b>`), so 8 is far past any real
+# (`go-build/ab/<hash>`, `pip/http-v2/<a>/<b>`), so 8 is far past any real
 # layout; past it, deleting the unit whole is the disclosed OVERSHOOT (bounded by one subtree) rather
 # than an unbounded walk of a tree nobody has measured.
 PRUNE_MAX_DEPTH=8
 
-# prune_walk <dir> <depth> — remove the OLDEST entries under <dir> until the prune has shed what it
+# Live pruning allows known workers. Refresh after the scan without replacing
+# the pass-start evidence used to classify later installs.
+still_attributed() {
+    local path="$1"
+    local CENSUS_TEXT="$CENSUS_TEXT"
+    if ! census_refresh; then
+        CENSUS="unreadable"
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $path reason=toctou:census-unreadable (could not refresh the process table before live pruning)"
+        return 1
+    fi
+    if proc_has "worker ?" || proc_has "listener ?"; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $path reason=toctou:unattributed-runner-process (a runner process could not be matched to an install)"
+        return 1
+    fi
+    return 0
+}
+
+# prune_walk <dir> <depth> <cache-root> — remove the OLDEST entries under <dir> until the prune has shed what it
 # needs. Globals, because bash 3.2 has no by-reference locals:
 #   PW_NEED_KB    KiB the prune still has to shed   PW_FREED_KB  KiB it has shed
 #   PW_BUDGET_KB  KiB left of the per-pass cap when the prune started
-#   PW_UNITS      units removed   PW_STOP  "" | pass-cap | quarantine-failed | remove-failed-quarantined
+#   PW_UNITS      units removed   PW_STOP  empty while pruning, otherwise the reason the walk stopped
 #   PW_SEQ/PW_TMP the per-directory listings (one bounded file per visited directory, cleaned up)
 prune_walk() {
-    local dir="$1" depth="$2" listing e m esize _arc
+    local dir="$1" depth="$2" cache_root="$3" listing e m esize _arc
     PW_SEQ=$((PW_SEQ + 1))
     listing="$PW_TMP/list.$PW_SEQ"
     if ! : >"$listing" 2>/dev/null; then PW_STOP="listing-failed"; return 0; fi
     for e in "$dir"/*; do
+        [ "$e" != "$dir/uv" ] || continue
         [ -e "$e" ] || [ -L "$e" ] || continue
         if [ -L "$e" ]; then
             KEPT=$((KEPT + 1))
@@ -970,6 +1139,9 @@ prune_walk() {
             continue
         fi
         if [ "$esize" -le "$PW_NEED_KB" ] || [ "$depth" -ge "$PRUNE_MAX_DEPTH" ] || [ ! -d "$e" ]; then
+            if defer_removal "$e" "$cache_root"; then PW_STOP="cache-deferred"; break; fi
+            if ! still_attributed "$e"; then PW_STOP="census-unknown"; break; fi
+            if defer_removal "$e" "$cache_root" direct; then PW_STOP="cache-deferred"; break; fi
             CANDIDATES=$((CANDIDATES + 1))
             atomic_free "$e"
             _arc=$?
@@ -986,9 +1158,12 @@ prune_walk() {
             continue
         fi
         # THE UNIT IS BIGGER THAN WHAT THE PRUNE STILL HAS TO SHED → DESCEND rather than delete it
-        # whole: shedding 19 GB from a 39 GB install must not mean deleting a 30 GB `uv/` tree.
-        prune_walk "$e" "$((depth + 1))"
+        # whole: shedding 19 GB from a 39 GB install must not mean deleting a 30 GB `pip/` tree.
+        prune_walk "$e" "$((depth + 1))" "$cache_root"
         # ...and take the husk when the descent emptied it, so its own blocks are credited too.
+        [ -z "$PW_STOP" ] || break
+        if defer_removal "$e" "$cache_root"; then PW_STOP="cache-deferred"; break; fi
+        if ! still_attributed "$e"; then PW_STOP="census-unknown"; break; fi
         rmdir -- "$e" 2>/dev/null || true
     done < <(sort -n -k1,1 "$listing" 2>/dev/null)
     rm -f -- "$listing" 2>/dev/null
@@ -1126,7 +1301,7 @@ live_cache_prune() {
     PW_BUDGET_KB=0
     [ "$MAX_MB" -gt 0 ] && PW_BUDGET_KB=$(( (MAX_MB - FREED_MB - UNSIZED_MB) * 1024 ))
     [ "$PW_BUDGET_KB" -lt 0 ] && PW_BUDGET_KB=0
-    prune_walk "$cache" 0
+    prune_walk "$cache" 0 "$cache"
     rm -rf -- "$PW_TMP" 2>/dev/null || true
     pruned_mb=$(( PW_FREED_KB / 1024 ))
     after_mb="$(du_mb "$cache")" || after_mb=""
@@ -1161,6 +1336,100 @@ live_cache_prune() {
 # ⛔ THE MARKER DECIDES, NOT THE GLOB. A glob one component short already swept a runner INSTALL tree
 # in a sibling class (`REAPED …/gh-runner-x//bin`), so a directory is an install only when it carries
 # the listener binary. That also makes the wide defaults above safe.
+# A job can override the uv directory without exporting that setting to the timer. Defer
+# tagged caches conservatively, including their parents. Only walk pressure candidates.
+cache_managed() {
+    local path="$1" physical configured tags
+    [ ! -L "$path" ] || return 2
+    [ -d "$path" ] || return 1
+    [ -r "$path" ] && [ -x "$path" ] || return 2
+    if [ "${path##*/}" = uv ] || [ -e "$path/CACHEDIR.TAG" ] || [ -L "$path/CACHEDIR.TAG" ]; then
+        return 0
+    fi
+    if [ -n "${UV_CACHE_DIR:-}" ]; then
+        physical="$(cd -P -- "$path" && pwd -P)" || return 2
+        configured="${UV_CACHE_DIR%/}"
+        if [ -d "$UV_CACHE_DIR" ]; then
+            configured="$(cd -P -- "$UV_CACHE_DIR" && pwd -P)" || return 2
+        fi
+        case "$physical/" in "$configured/"*) return 0 ;; esac
+        if [ "${2:-}" != shared ]; then
+            case "$configured/" in "$physical/"*) return 0 ;; esac
+        fi
+    fi
+    # Shared entries are checked separately. A managed sibling cannot block all reclamation.
+    [ "${2:-}" != shared ] || return 1
+    if [ -e "$path/uv" ] || [ -L "$path/uv" ]; then return 0; fi
+    [ "${2:-}" != direct ] || return 1
+    tags="$(tb_timeout "$DU_TIMEOUT" find "$path" \( -name CACHEDIR.TAG -o -type d -name uv \) -print 2>/dev/null)" || return 2
+    [ -n "$tags" ]
+}
+
+defer_managed_cache() {
+    local rc
+    cache_managed "$@"; rc=$?
+    case "$rc" in
+        1) return 1 ;;
+        0) KEPT=$((KEPT + 1)); log_line "KEPT   $1 reason=uv-managed" ;;
+        *) UNMEASURABLE=$((UNMEASURABLE + 1)); log_line "KEPT   $1 reason=cache-unreadable" ;;
+    esac
+    return 0
+}
+
+# Recheck the selected subtree and each enclosing cache boundary after slow
+# probes. A tag on a parent protects even a single file in a live prune.
+defer_removal() {
+    local path="$1" boundary="$2"
+    case "$path" in
+        "$boundary"|"$boundary"/*) ;;
+        *) UNMEASURABLE=$((UNMEASURABLE + 1)); log_line "KEPT   $path reason=outside-cache"; return 0 ;;
+    esac
+    defer_managed_cache "$path" "${3:-}" && return 0
+    while [ "$path" != "$boundary" ]; do
+        path="${path%/*}"
+        defer_managed_cache "$path" shared && return 0
+    done
+    return 1
+}
+
+# A shared glob can start below a managed cache, even through a parent alias.
+# Check only the physical chain, so a managed sibling stays independent.
+defer_shared_root() {
+    local physical
+    physical="$(cd -P -- "$1" && pwd -P)" || {
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $1 reason=shared-path-unreadable"
+        return 0
+    }
+    while [ -n "$physical" ]; do
+        defer_managed_cache "$physical" shared && return 0
+        physical="${physical%/*}"
+    done
+    return 1
+}
+
+# Leave overlapping trees to the population-wide sweep, even when an alias
+# places the shared root inside a different slot's local cache.
+defer_shared_overlap() {
+    local path="$1" physical shared root
+    [ -n "$SHARED_DIRS" ] && [ -d "$path" ] || return 1
+    physical="$(cd -P -- "$path" && pwd -P)" || physical=""
+    for shared in $SHARED_DIRS; do
+        root="$(cd -P -- "$shared" && pwd -P)" || root=""
+        if [ -z "$physical" ] || [ -z "$root" ]; then
+            UNMEASURABLE=$((UNMEASURABLE + 1))
+            log_line "KEPT   $path reason=shared-path-unreadable"
+            return 0
+        fi
+        if [[ "$physical/" = "${root%/}/"* || "$root/" = "${physical%/}/"* ]]; then
+            KEPT=$((KEPT + 1))
+            log_line "KEPT   $path reason=shared-overlap shared=$shared"
+            return 0
+        fi
+    done
+    return 1
+}
+
 is_install() { [ -f "$1/bin/Runner.Listener" ] || [ -L "$1/bin/Runner.Listener" ]; }
 
 SEEN_INSTALLS=" "
@@ -1187,6 +1456,8 @@ sweep_install() { # <install-dir>
     if [ -e "$cache" ] || [ -L "$cache" ]; then
         if [ -L "$cache" ]; then
             _press_state="symlinked"
+        elif defer_shared_overlap "$cache"; then
+            _press_state="shared-overlap"
         elif [ "$INSTALL_TRIGGER_FREE_MB" -gt 0 ]; then
             _press="$(free_mb_for_path "$d")" || _press=""
             case "$_press" in ''|*[!0-9]*) _press="" ;; esac
@@ -1197,6 +1468,7 @@ sweep_install() { # <install-dir>
             _press_state="gate-off"
         fi
         case "$_press_state" in
+            shared-overlap) _defer="shared-overlap" ;;
             symlinked)    _defer="symlink" ;;
             unanswerable) _defer="free-unmeasurable" ;;
             warm)         _defer="free-above-trigger" ;;
@@ -1215,6 +1487,7 @@ sweep_install() { # <install-dir>
     # pass over the population: two reads of the same answer is how the shared root's gate and the
     # per-install verdict drift apart.
     [ "$live" = 0 ] && ANY_LIVE=1
+    [ "$live" = 2 ] && ANY_UNKNOWN=1
     reading="INSTALL ${d} cache_mb=$( [ -n "$_defer" ] && printf 'not-measured(%s)' "$_defer" || printf '%s' "${sz:-?}" ) live=$( [ "$live" = 0 ] && printf yes || { [ "$live" = 2 ] && printf unknown || printf no; } ) reason=${LIVE_REASON}"
     READINGS="${READINGS}${READINGS:+
 }${reading}"
@@ -1226,15 +1499,27 @@ sweep_install() { # <install-dir>
     # oldest entries down to the bound and leaves the directory and its newest entries). Every other
     # sink under this install — `_work/_temp`, `_diag` — is still skipped WHOLE while a job is in
     # flight, because there a live holder means work that cannot be re-downloaded.
+    # A rename of the parent also removes uv's lock. Leave the entire cache to uv maintenance.
+    if [ "$live" != 2 ] && [ -z "$_defer" ] && defer_managed_cache "$cache"; then
+        _defer=managed
+    fi
+    if [ "$live" != 2 ] && { [ "$_defer" = shared-overlap ] || [ "$_defer" = managed ]; }; then
+        if [ "$live" = 0 ]; then
+            SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
+        else
+            SCRATCH_PENDING="${SCRATCH_PENDING}${d}
+"
+        fi
+        return 0
+    fi
     if [ "$live" = 0 ]; then
         live_cache_prune "$d" "$cache" "${sz:-}" "${_press_state:-none}" "$LIVE_REASON"
         return 0
     fi
     if [ "$live" = 2 ]; then
-        # The census could not answer. Nothing under this install may be removed, and the pass is not
-        # allowed to call that "nothing to do" — `CENSUS` is already `unreadable` and the exit is 3.
+        # An unreadable workdir can invalidate one slot even when ps succeeded.
         UNMEASURABLE=$((UNMEASURABLE + 1))
-        log_line "KEPT   $d reason=census-unreadable (liveness UNKNOWN, so neither its cache nor its scratch may be removed)"
+        log_line "KEPT   $d reason=$LIVE_REASON (liveness UNKNOWN, so neither its cache nor its scratch may be removed)"
         return 0
     fi
 
@@ -1330,6 +1615,8 @@ sweep_scratch() { # <install-dir>
             log_line "KEPT   $f reason=too-young (newer than ${SCRATCH_DAYS}d)"
             continue
         fi
+        defer_shared_overlap "$f" && continue
+        defer_removal "$f" "$d/_work/_temp" && continue
         sz="$(du_mb "$f")" || sz=""
         reap_one "$f" "${sz:-?}" scratch "$d"
     done
@@ -1469,6 +1756,7 @@ sweep_scratch() { # <install-dir>
 # may only be reaped when NO install has a job in flight. Reaped only after the install sweep, so the
 # answer it needs (`ANY_LIVE`) is already known.
 ANY_LIVE=0
+ANY_UNKNOWN=0
 sweep_shared() {
     local root="$1" sz e sz2 is_inst free_mb
     [ -d "$root" ] || return 0
@@ -1518,19 +1806,20 @@ sweep_shared() {
     # number contradicting itself in a PR whose heading is "the numbers are printed, not implied".
     sz="$(du_mb "$root")" || sz=""
     case "$sz" in ''|*[!0-9]*) ;; *) CACHE_TOTAL_MB=$((CACHE_TOTAL_MB + sz)) ;; esac   # shared-root reading joins the class total
-    # ⛔ THE LIVENESS GATE MUST NOT BE VACUOUS (#4169 review, BLOCKING). `any_live_now` walks
-    # `$INSTALL_DIRS`, so with NO install discovered it answers "not live" WITHOUT READING ANYTHING —
-    # and this arm then emptied the root every install on the box shares, on the word of a question it
-    # never asked. When the population is empty the witness is the CENSUS instead: a runner process the
-    # pass cannot attribute to any discovered install means an install lives OUTSIDE the globs and may be
-    # reading this root right now, so liveness is UNKNOWN and nothing is removed. A census carrying no
-    # runner process at all is a real proof (not an absence of evidence) that nothing can be using it.
     if [ "$INSTALLS" -eq 0 ]; then
-        if proc_has "Runner.Listener" || proc_has "Runner.Worker"; then
+        if proc_has "listener ?" || proc_has "worker ?"; then
             UNMEASURABLE=$((UNMEASURABLE + 1))
-            log_line "KEPT   $root reason=unattributed-runner-process (no install matched this pass's globs, but the process census carries a Runner.Listener/Runner.Worker that no discovered install accounts for — an install OUTSIDE those globs may be using this SHARED root, so its liveness is UNKNOWN and nothing under it was touched)"
-            return 0
+            log_line "KEPT   $root reason=unattributed-runner-process live=unknown"
+        else
+            KEPT=$((KEPT + 1))
+            log_line "KEPT   $root reason=no-runner-install"
         fi
+        return 0
+    fi
+    if [ "$ANY_UNKNOWN" = 1 ] || proc_has "listener ?" || proc_has "worker ?"; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $root reason=unknown-shared-consumer live=unknown"
+        return 0
     fi
     # ⛔ PRESSURE-GATED, NOT AGE-GATED (#4169 review, P3). This root has no size bound of its own, so an
     # unconditional sweep on the HOURLY pass empties a warm machine-wide cache on a box with hundreds of
@@ -1565,6 +1854,7 @@ sweep_shared() {
             return 0
         fi
     fi
+    defer_shared_root "$root" && return 0
     READINGS="${READINGS}${READINGS:+
 }INSTALL ${root} cache_mb=${sz:-?} live=no reason=shared-root-no-job-running"
     # ⛔ THE SHARED ROOT IS RECLAIMED IN PLACE, NOT DELETED. It is the `XDG_CACHE_HOME` a running
@@ -1574,6 +1864,7 @@ sweep_shared() {
     for e in "$root"/*; do
         [ -e "$e" ] || [ -L "$e" ] || continue
         [ -L "$e" ] && { KEPT=$((KEPT + 1)); log_line "KEPT   $e reason=symlink (never followed in a delete path)"; continue; }
+        defer_managed_cache "$e" && continue
         sz2="$(du_mb "$e")" || sz2=""
         reap_one "$e" "${sz2:-?}" shared-cache "-"
     done
@@ -1587,7 +1878,7 @@ sweep_shared() {
 # records. `set -f` around the split gives one word per PATTERN.
 INSTALL_DIRS=""
 discover() {
-    local g p _had_f=0
+    local g p other _had_f=0
     case $- in *f*) _had_f=1 ;; esac
     set -f
     for g in $RC_GLOBS; do
@@ -1599,6 +1890,10 @@ discover() {
             [ -d "$p" ] || continue
             is_install "$p" || continue
             case "$SEEN_INSTALLS" in *" $p "*) continue ;; esac
+            # Two glob spellings of one slot must never receive independent verdicts.
+            for other in $INSTALL_DIRS; do
+                [ "$p" -ef "$other" ] && continue 2
+            done
             SEEN_INSTALLS="$SEEN_INSTALLS$p "
             INSTALL_DIRS="${INSTALL_DIRS}${INSTALL_DIRS:+
 }$p"
@@ -1635,9 +1930,9 @@ mkdir -p "$STATE_DIR" "$(dirname "$LOG_FILE")" 2>/dev/null || true
 
 log_line "reap-runner-cache: mode=$( is_dry && printf dry-run || printf apply ) install_globs='$RC_GLOBS' shared_globs='$SHARED_GLOBS' min_cache_mb=${MIN_CACHE_MB} scratch_days=${SCRATCH_DAYS} log_days=${LOG_DAYS} job_window=${JOB_WINDOW_S}s max_mb=${MAX_MB} live_cache_cap_mb=${LIVE_CACHE_CAP_MB} install_trigger_free_mb=${INSTALL_TRIGGER_FREE_MB} shared_trigger_free_mb=${SHARED_TRIGGER_FREE_MB}"
 
-census_read || { CENSUS="unreadable"; log_line "reap-runner-cache: ⛔ CENSUS UNREADABLE — '$PS_BIN -axo pid=,command=' did not answer, so no install's liveness can be proved. NOTHING will be removed and this pass is FAIL-CLOSED (a cache deleted under a live job fails the job)."; }
-
 discover
+census_read || { CENSUS="unreadable"; log_line "reap-runner-cache: ⛔ CENSUS UNREADABLE — '$PS_BIN -axww -o pid=,command=' did not answer, so no install's liveness can be proved. NOTHING will be removed and this pass is FAIL-CLOSED (a cache deleted under a live job fails the job)."; }
+
 if [ -z "$INSTALL_DIRS" ]; then
     if [ "$RC_EXPLICIT" = 1 ]; then
         # ⛔ "MATCHED NO INSTALL" IS THE REFUSAL, NOT "MATCHED NO DIRECTORY" (#4169 review, BLOCKING).
@@ -1659,11 +1954,8 @@ if [ -z "$INSTALL_DIRS" ]; then
     log_line "reap-runner-cache: no runner install matched $RC_GLOBS — a MEASURED empty population (this box runs no CI runner in those layouts)"
 fi
 
-for d in $INSTALL_DIRS; do
-    sweep_install "$d"
-done
-
-# The shared roots last: they need every install's liveness, which the loop above just established.
+# Discover shared roots before selecting local candidates. Sweep them only
+# after every installation has contributed its liveness reading.
 # ⛔ THE MATCHED PATHS ARE COLLECTED UNDER `set -f` AND SWEPT AFTER IT IS RESTORED. `set -f` exists to
 # split the GLOB LIST into patterns; leaving it on while the sweep runs disabled GLOBBING INSIDE
 # `sweep_shared`, so its `for e in "$root"/*` iterated the literal string `$root/*`, matched nothing,
@@ -1714,6 +2006,9 @@ for d in $INSTALL_DIRS; do
     add_shared_dir "$_p/_cache" derived
 done
 [ -n "$SHARED_DERIVED" ] && log_line "reap-runner-cache: shared_root=derived ($SHARED_DERIVED) — a discovered install's parent is \$RUNNER_ROOT and the pool's cache root is \$RUNNER_ROOT/_cache, so this candidate cannot disagree with the pool about the default"
+for d in $INSTALL_DIRS; do
+    sweep_install "$d"
+done
 for p in $SHARED_DIRS; do
     sweep_shared "$p"
 done
