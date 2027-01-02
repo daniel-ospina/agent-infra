@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gh-limit/gh — the CELL-side `gh` entry point: serialisation, the documented backoff, and the
-# rate-limit record. Nothing else.
+# rate-limit record, with supported JSON reads routed through the REST adapter.
 #
 # WHY A SHIM AND NOT CALL-SITE EDITS. Four boxes share one GitHub account, so one box's burst is
 # another box's secondary limit (#1988). A layer each call site has to remember is a layer that
@@ -8,10 +8,7 @@
 # PATH, alone or immediately behind the REST adapter (#2039) that runs the same `../gh-limit.py`; with
 # the helper present a gh reached through this dir lands in that layer, and with it absent both entry
 # points fail open to the real `gh`, loudly and never on the call. Same deployment shape `install.sh`
-# uses for `gh-rest/gh` on the Mac, with one deliberate difference: this wrapper
-# does NOT translate GraphQL calls to REST. Moving the call sites to REST is #1978/#1986's job
-# (their `gh api` calls are already REST and pass through here untouched); mixing the two in one
-# change would make a translation bug and a backoff bug indistinguishable.
+# uses for `gh-rest/gh` on the Mac. The adapter owns REST translation for both entry points.
 #
 # The work is in ../gh-limit.py — ONE implementation shared with the Mac adapter, so the backoff
 # cannot drift between the box that has the REST adapter and the boxes that do not.
@@ -29,6 +26,21 @@ SELF_DIR="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)"
 SELF_REAL="$SELF_DIR/$(basename "$SELF")"
 # One level up: the repo/deployment keeps a single `gh-limit.py` beside BOTH entry points.
 HELPER="$SELF_DIR/../gh-limit.py"
+
+# Dispatch before entering the helper so a translated read takes the quota lock only once.
+# An adapter fallback comes back at depth 1 and follows the original guarded path.
+# REST projection requires external jq even when the caller does not pass --jq.
+REST_ADAPTER="$SELF_DIR/../gh-rest/gh"
+case "${1:-} ${2:-}" in
+  "pr list"|"pr view"|"issue view")
+    if [ "${HARNESS_GH_SHIM_DEPTH:-0}" -eq 0 ] &&
+       [ -z "${GH_LIMIT_REAL_GH:-}" ] && [ -f "$HELPER" ] &&
+       command -v jq >/dev/null 2>&1 && [ -f "$REST_ADAPTER" ] && [ -x "$REST_ADAPTER" ] &&
+       grep -Fxq '# harness-gh-rest-lane-reads-v1' <(head -c 8192 "$REST_ADAPTER" 2>/dev/null); then
+      export GH_REST_LANE_WRAPPER="$SELF_REAL" GH_REST_LIMIT_HELPER="$HELPER"
+      exec "$REST_ADAPTER" "$@"
+    fi ;;
+esac
 
 # ⛔ NEVER EXEC ANOTHER HARNESS SHIM. Two interposers that each skip only THEMSELVES resolve to EACH
 # OTHER (measured: 1,700 processes in 6 s, then `fork: Resource temporarily unavailable` — the whole
