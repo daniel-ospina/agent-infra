@@ -206,6 +206,8 @@
         <string>{{PATH}}</string>
         <key>HOME</key>
         <string>{{HOME}}</string>
+        <key>PR_DOCTOR_LAUNCHD</key>
+        <string>1</string>
         <!-- The CHECKOUT (not a slug), and it is used in BOTH modes — see the block above: as the
              degraded path's evidence AND as the `_checkout_that_proves()` fallback for a set entry whose
              own checkout proves nothing. In both, adopted only if its `origin` PROVES the slug. Do not
